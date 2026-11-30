@@ -10,6 +10,7 @@ from queue import Empty, Queue
 import re
 import sys
 from threading import Thread
+from time import monotonic, sleep
 import tomllib
 
 from b2962b_configure import BUSY_OPERATIONS, IDLE_ACTIONS, configure, require_idle, require_no_error
@@ -92,12 +93,16 @@ def read_source(instrument, channel):
     return Source(mode, *values)
 
 
+def require_confirmed_source(instrument, channel, confirmed):
+    if confirmed is None or read_source(instrument, channel) != confirmed:
+        raise RuntimeError(f'CH{channel} 的设定值或限值未确认或已变化，请重新核对。')
+
+
 def set_output(instrument, channel, enabled, confirmed=None):
     if channel not in CHANNELS:
         raise ValueError('通道必须是 CH1 或 CH2。')
     if enabled:
-        if confirmed is None or read_source(instrument, channel) != confirmed:
-            raise RuntimeError(f'CH{channel} 的设定值或限值未确认或已变化，请重新核对。')
+        require_confirmed_source(instrument, channel, confirmed)
     instrument.write(f':OUTP{channel} {"ON" if enabled else "OFF"}')
     states = read_outputs(instrument)
     if states[channel] != enabled:
@@ -106,9 +111,9 @@ def set_output(instrument, channel, enabled, confirmed=None):
     return states
 
 
-def close_both_outputs(instrument):
+def disable_outputs(instrument, channels=CHANNELS):
     errors = {}
-    for channel in CHANNELS:
+    for channel in channels:
         try:
             instrument.write(f':OUTP{channel} OFF')
         except Exception as error:
@@ -116,7 +121,7 @@ def close_both_outputs(instrument):
             errors[channel] = str(error) or type(error).__name__
 
     outputs, problems = {}, []
-    for channel in CHANNELS:
+    for channel in channels:
         try:
             outputs[channel] = read_output(instrument, channel)
         except Exception as error:
@@ -136,9 +141,39 @@ def scan_active(instrument):
     return (status & IDLE_ACTIONS) != IDLE_ACTIONS or bool(status & BUSY_OPERATIONS)
 
 
+def abort_scan(instrument):
+    instrument.write(':ABOR (@1,2)')
+    deadline = monotonic() + 2
+    while scan_active(instrument):
+        if monotonic() >= deadline:
+            raise RuntimeError('仪器尚未确认触发空闲。')
+        sleep(0.05)
+
+
 def require_scan_idle(instrument):
     if scan_active(instrument):
         raise RuntimeError('仪器仍在运行或等待触发，请等本轮测量结束。')
+
+
+def enable_both_outputs(instrument, confirmed):
+    require_scan_idle(instrument)
+    for channel in CHANNELS:
+        require_confirmed_source(instrument, channel, confirmed.get(channel))
+    states = read_outputs(instrument)
+    attempted = []
+    try:
+        for channel in CHANNELS:
+            if not states[channel]:
+                attempted.append(channel)
+                states = set_output(instrument, channel, True, confirmed[channel])
+        if not all(states.values()):
+            raise RuntimeError('未能确认两路输出均已开启。')
+    except Exception as error:
+        # Roll back only channels this request attempted to turn on.
+        _, problems = disable_outputs(instrument, tuple(reversed(attempted)))
+        detail = '；'.join(problems) if problems else '本次尝试开启的输出已恢复关闭。'
+        raise RuntimeError(f'{str(error) or type(error).__name__} {detail}') from error
+    return states
 
 
 def channels_grouped(instrument):
@@ -160,6 +195,34 @@ class DeviceState:
 
 def read_device(instrument, identity):
     return DeviceState(identity, read_outputs(instrument), scan_active(instrument), channels_grouped(instrument))
+
+
+def stop_scanning(instrument, identity, *, close_outputs):
+    problems = []
+    try:
+        running = scan_active(instrument) if close_outputs else True
+    except Exception:
+        running = True
+    try:
+        if running:
+            abort_scan(instrument)
+    except Exception as error:
+        # Keep attempting both OFF commands even if the abort or its status check failed.
+        problems.append(f'中止触发未确认：{str(error) or type(error).__name__}')
+
+    if close_outputs:
+        outputs, output_problems = disable_outputs(instrument)
+        problems.extend(output_problems)
+    else:
+        outputs = read_outputs(instrument)
+    running = scan_active(instrument)
+    if running:
+        problems.append('仪器仍在运行或等待触发。')
+    try:
+        require_no_error(instrument, '停止操作检查', ignore_stale_transient_conflict=not running)
+    except Exception as error:
+        problems.append(str(error) or type(error).__name__)
+    return DeviceState(identity, outputs, running, channels_grouped(instrument)), problems
 
 
 def query_device():
@@ -202,6 +265,14 @@ def buffer_counts(instrument, channels):
     return counts
 
 
+def scan_progress(totals, counts):
+    labels = [f'CH{ch} 已采 {counts.get(ch, "—")}/{total or "—"} 点' for ch, total in totals.items()]
+    percent = 0
+    if totals and all(total and ch in counts for ch, total in totals.items()):
+        percent = 100 * sum(min(total, counts[ch]) for ch, total in totals.items()) / sum(totals.values())
+    return labels, percent
+
+
 def observe_scan(scan):
     with connect() as (instrument, identity):
         state = read_device(instrument, identity)
@@ -219,7 +290,7 @@ def initiate_scan(instrument, channels):
     off = [f'CH{channel}' for channel in channels if not outputs[channel]]
     if off:
         raise RuntimeError('请先手动开启输出：' + '、'.join(off))
-    require_no_error(instrument, '触发前检查')
+    require_no_error(instrument, '触发前检查', ignore_stale_transient_conflict=True)
     selected = ','.join(str(channel) for channel in channels)
     instrument.write(f':INIT (@{selected})')
     require_no_error(instrument, '启动扫描')
@@ -276,15 +347,19 @@ def run_window():
 
     def show_states():
         controls_busy = busy and (not polling or queued is not None)
-        idle = device is not None and not device.running and tracked_scan is None
+        scanning = tracked_scan is not None or (device is not None and device.running)
+        idle = device is not None and not scanning
         outputs = device.outputs if device is not None else {}
         selected = TARGETS[view.target.get()]
         view.set_control(view.refresh, not controls_busy)
         view.set_control(view.pick, not controls_busy and idle and not device.grouped, active_state='readonly')
         view.set_control(view.start, not controls_busy and idle and all(outputs.get(ch) for ch in selected))
+        view.set_control(view.stop, not controls_busy and scanning)
         view.set_control(view.export, not controls_busy and idle)
         both_off = all(outputs.get(channel) is False for channel in CHANNELS)
-        view.set_control(view.close_both, not controls_busy and not both_off)
+        outputs_known = all(outputs.get(channel) is not None for channel in CHANNELS)
+        view.set_control(view.open_both, not controls_busy and idle and outputs_known and not all(outputs.values()))
+        view.set_control(view.close_both, not controls_busy and (scanning or not both_off))
         outputs_off = idle and both_off
         view.set_control(view.setup, not controls_busy and (outputs_off or (device is None and tracked_scan is None)))
         view.set_control(view.reset, not controls_busy and outputs_off)
@@ -381,10 +456,7 @@ def run_window():
             show_result(state, '仪器已变化，无法执行本轮扫描的自动操作。', error=True)
             return
 
-        labels = [f'CH{ch} 已采 {counts.get(ch, "—")}/{total or "—"} 点' for ch, total in scan.totals.items()]
-        percent = 0
-        if all(total and ch in counts for ch, total in scan.totals.items()):
-            percent = 100 * sum(min(total, counts[ch]) for ch, total in scan.totals.items()) / sum(scan.totals.values())
+        labels, percent = scan_progress(scan.totals, counts)
         if state.running:
             view.set_progress('  ·  '.join(labels), percent)
             show_result(state, '扫描进行中或等待触发…')
@@ -468,60 +540,89 @@ def run_window():
 
         run(work, done, '正在复位仪器…')
 
-    def switch(channel, enabled, expected_identity=None, confirmed=None):
-        if not enabled:
-            cancel_auto_export(channel)
+    def request_off(channel):
+        cancel_auto_export(channel)
+
+        def work():
+            with connect() as (instrument, identity):
+                set_output(instrument, channel, False)
+                return read_device(instrument, identity)
+
+        run(work, lambda result: show_result(result, f'CH{channel} 输出已关闭，仪器已确认'),
+            f'正在关闭 CH{channel} 输出…')
+
+    def request_stop(*, close_outputs=False):
+        nonlocal tracked_scan
+        scan = tracked_scan
+        tracked_scan = None
+        expected_identity = scan.identity if scan else (device.identity if device else None)
+        was_scanning = scan is not None or (device is not None and device.running)
 
         def work():
             with connect() as (instrument, identity):
                 if expected_identity is not None and identity != expected_identity:
-                    raise RuntimeError('连接的仪器已变化，请重新核对。')
-                if enabled:
-                    require_scan_idle(instrument)
-                set_output(instrument, channel, enabled, confirmed)
-                return read_device(instrument, identity)
-
-        action = '开启' if enabled else '关闭'
-        run(work, lambda result: show_result(result, f'CH{channel} 输出已{action}，仪器已确认'),
-            f'正在{action} CH{channel} 输出…')
-
-    def request_close_both():
-        cancel_auto_export()
-
-        def work():
-            with connect() as (instrument, identity):
-                outputs, problems = close_both_outputs(instrument)
-                state = DeviceState(identity, outputs, scan_active(instrument), channels_grouped(instrument))
-                return state, problems
+                    raise RuntimeError('连接的仪器已变化，请刷新状态并重新核对。')
+                state, problems = stop_scanning(instrument, identity, close_outputs=close_outputs)
+                counts = buffer_counts(instrument, scan.totals) if scan and not state.running else {}
+                return state, counts, problems
 
         def done(result):
-            state, problems = result
-            message = '；'.join(problems) if problems else 'CH1 和 CH2 输出均已关闭，仪器已确认。'
-            show_result(state, message, error=bool(problems))
+            state, counts, problems = result
+            messages = []
+            if was_scanning:
+                summary = '扫描终止未确认' if state.running else '扫描已终止'
+                labels, percent = scan_progress(scan.totals if scan else {}, counts)
+                view.set_progress('  ·  '.join([summary, *labels]), percent, outcome='incomplete')
+                messages.append(summary)
+            if close_outputs and all(state.outputs.get(ch) is False for ch in CHANNELS):
+                messages.append('两路输出均已关闭')
+            if not close_outputs and not state.running:
+                messages.append('已核对通道输出状态')
+            show_result(state, '。'.join([*messages, *problems]).rstrip('。') + '。', error=bool(problems))
 
-        run(work, done, '正在关闭并核对两路输出…')
+        pending = '正在终止扫描…'
+        if close_outputs:
+            pending = '正在终止扫描并关闭两路输出…' if was_scanning else '正在关闭两路输出…'
+        run(work, done, pending)
 
     def cancel_auto_export(channel=None):
         nonlocal tracked_scan
         if tracked_scan and (channel is None or channel in tracked_scan.totals):
             tracked_scan = replace(tracked_scan, folder=None)
 
-    def request_on(channel):
+    def request_on(channels):
+        target = '两路输出' if channels == CHANNELS else f'CH{channels[0]} 输出'
+
         def read_confirmation():
             with connect() as (instrument, identity):
-                return identity, read_source(instrument, channel)
+                require_scan_idle(instrument)
+                return identity, {channel: read_source(instrument, channel) for channel in channels}
 
         def confirm(result):
-            identity, source = result
-            if messagebox.askyesno(f'开启 CH{channel} 输出',
-                                   f'CH{channel}\n\n{source.describe()}\n\n确认开启输出？',
-                                   parent=root, default=messagebox.NO):
-                switch(channel, True, identity, source)
-            else:
-                view.set_feedback(f'已取消开启 CH{channel}')
+            expected_identity, sources = result
+            details = '\n\n'.join(f'CH{channel}\n{source.describe()}' for channel, source in sources.items())
+            if not messagebox.askyesno(f'开启{target}', f'{details}\n\n确认开启{target}？',
+                                       parent=root, default=messagebox.NO):
+                view.set_feedback(f'已取消开启{target}')
                 show_states()
+                return
 
-        run(read_confirmation, confirm, f'正在读取 CH{channel} 设定值和限值…')
+            def work():
+                with connect() as (instrument, identity):
+                    if identity != expected_identity:
+                        raise RuntimeError('连接的仪器已变化，请重新核对。')
+                    if channels == CHANNELS:
+                        outputs = enable_both_outputs(instrument, sources)
+                    else:
+                        require_scan_idle(instrument)
+                        channel = channels[0]
+                        outputs = set_output(instrument, channel, True, sources[channel])
+                    return DeviceState(identity, outputs, scan_active(instrument), channels_grouped(instrument))
+
+            run(work, lambda state: show_result(state, f'{target}已开启，仪器已确认'),
+                f'正在开启{target}…')
+
+        run(read_confirmation, confirm, '正在读取仪器的输出设定值和限值…')
 
     def start_scan():
         selected = TARGETS[view.target.get()]
@@ -591,7 +692,7 @@ def run_window():
                 if identity != scan.identity:
                     raise RuntimeError('连接的仪器已变化，无法执行本轮扫描的自动操作。')
                 require_scan_idle(instrument)
-                outputs, problems = close_both_outputs(instrument) if close_needed else (state.outputs, [])
+                outputs, problems = disable_outputs(instrument) if close_needed else (state.outputs, [])
                 path = None
                 if export_requested:
                     try:
@@ -632,8 +733,9 @@ def run_window():
 
     view = ConsoleView(root, TARGETS, preferred_folder(), {
         'refresh': refresh_status, 'setup': open_scan_settings, 'reset': request_reset,
-        'on': request_on, 'off': lambda channel: switch(channel, False),
-        'close_both': request_close_both,
+        'on': lambda channel: request_on((channel,)), 'off': request_off,
+        'open_both': lambda: request_on(CHANNELS),
+        'close_both': lambda: request_stop(close_outputs=True), 'stop': request_stop,
         'target_changed': lambda event: show_states(), 'start': start_scan, 'export': export_scan,
         'folder': choose_folder,
     })

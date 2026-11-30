@@ -256,10 +256,18 @@ def require_matching_triggers(channels):
                          + '\n\n固定偏置通道如需逐点采集，请填写与扫描通道相同的触发次数。')
 
 
-def require_no_error(instrument, context):
-    reply = instrument.query(':SYST:ERR?').strip()
-    if int(reply.split(',', 1)[0]) != 0:
-        raise RuntimeError(f'{context} → {reply}')
+def require_no_error(instrument, context, *, ignore_stale_transient_conflict=False):
+    for _ in range(100):
+        reply = instrument.query(':SYST:ERR?').strip()
+        code, _, message = reply.partition(',')
+        code = int(code)
+        if code == 0:
+            return
+        # Callers may discard this specific conflict only after verifying trigger idle.
+        if not (ignore_stale_transient_conflict and code == -221
+                and 'transient trigger is not idle' in message.casefold()):
+            break
+    raise RuntimeError(f'{context} → {reply}')
 
 
 def require_idle(instrument):
