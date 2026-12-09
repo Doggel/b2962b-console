@@ -6,6 +6,9 @@ import sys
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / 'dist'
@@ -18,8 +21,20 @@ def add_licenses(archive):
     for notice in sorted((python / 'tcl').glob('*/license.terms')):
         archive.write(notice, f'third-party-licenses/{notice.parent.name}.txt')
 
-    for name in ('PyVISA', 'typing_extensions', 'PyInstaller'):
-        package = distribution(name)
+    pending = [distribution(name) for name in ('matplotlib', 'Pillow')]
+    plotting = {}
+    while pending:
+        package = pending.pop()
+        key = canonicalize_name(package.name)
+        if key not in plotting:
+            plotting[key] = package
+            for spec in package.requires or ():
+                requirement = Requirement(spec)
+                if requirement.marker is None or requirement.marker.evaluate({'extra': ''}):
+                    pending.append(distribution(requirement.name))
+    bundled = [distribution(name) for name in ('PyVISA', 'typing_extensions', 'PyInstaller')]
+    for package in [*bundled, *plotting.values()]:
+        name = package.name
         notices = [entry for entry in package.files or ()
                    if entry.name.upper().startswith(('LICENSE', 'COPYING', 'NOTICE'))]
         if not notices:

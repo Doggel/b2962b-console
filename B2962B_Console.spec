@@ -9,6 +9,7 @@ a = Analysis(
     [str(root / 'b2962b_desktop.pyw')],
     pathex=[str(local_packages)] if local_packages.is_dir() else [],
     hiddenimports=['pyvisa.ctwrapper.highlevel'],
+    hooksconfig={'matplotlib': {'backends': ['Agg']}},
 )
 pyz = PYZ(a.pure)
 

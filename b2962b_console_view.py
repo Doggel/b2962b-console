@@ -30,6 +30,7 @@ class ConsoleView:
         self.auto_close_outputs = tk.BooleanVar(root, False)
         self.output_labels = {}
         self.output_buttons = {}
+        self.menu_controls = {}
         self._configure_styles(root)
         checkbox_style = f'Console.{scan_checkbox_style(root)}'
         style = ttk.Style(root)
@@ -54,7 +55,7 @@ class ConsoleView:
 
         content = ttk.Frame(root, style='Console.TFrame', padding=(18, 12, 18, 10))
         content.pack(fill='both', expand=True)
-        setup_row = self._section(content, '1', '设置参数')
+        setup_row = self._section(content, '设置参数')
         ttk.Label(setup_row, textvariable=self.parameter_summary, style='Console.Muted.TLabel').pack(side='left')
         self.reset = self._button(setup_row, '恢复默认参数', actions['reset'])
         self.reset.pack(side='right')
@@ -63,7 +64,7 @@ class ConsoleView:
         self.setup.pack(side='right', padx=(10, 7))
         Tooltip(self.setup, '打开双通道设置，可编辑扫描参数、导入或保存 TOML。')
 
-        output_row = self._section(content, '2', '通道输出')
+        output_row = self._section(content, '通道输出')
         for index, channel in enumerate((1, 2)):
             column = index * 2
             output_row.columnconfigure(column, weight=1, uniform='outputs')
@@ -95,7 +96,7 @@ class ConsoleView:
         self.close_both.pack(side='left')
         Tooltip(self.close_both, '先结束正在进行的扫描，再关闭 CH1 和 CH2 输出。')
 
-        scan_body = self._section(content, '3', '扫描')
+        scan_body = self._section(content, '扫描')
         scan_row = ttk.Frame(scan_body, style='Console.Card.TFrame')
         scan_row.pack(fill='x')
         ttk.Label(scan_row, text='扫描与导出通道', style='Console.Card.TLabel').pack(side='left', padx=(0, 8))
@@ -118,7 +119,7 @@ class ConsoleView:
                                         style='Console.Horizontal.TProgressbar')
         self.progress.pack(side='left', fill='x', expand=True, padx=(0, 12))
 
-        export_body = self._section(content, '4', '导出数据')
+        export_body = self._section(content, '导出与查看')
         export_row = ttk.Frame(export_body, style='Console.Card.TFrame')
         export_row.pack(fill='x')
         ttk.Label(export_row, text='保存到', style='Console.Card.TLabel').pack(side='left', padx=(0, 8))
@@ -130,10 +131,19 @@ class ConsoleView:
         self.folder_button = self._button(export_row, '选择文件夹…', actions['folder'])
         self.folder_button.pack(side='right', padx=(8, 0))
         Tooltip(self.folder_button, '选择 CSV 文件的保存位置。')
-        self.auto_export_check = ttk.Checkbutton(export_body, text='扫描完成后自动导出',
+        results_row = ttk.Frame(export_body, style='Console.Card.TFrame')
+        results_row.pack(fill='x', pady=(8, 0))
+        self.auto_export_check = ttk.Checkbutton(results_row, text='扫描完成后自动导出',
                                                  variable=self.auto_export, style=checkbox_style)
-        self.auto_export_check.pack(anchor='w', pady=(7, 0))
+        self.auto_export_check.pack(side='left')
         Tooltip(self.auto_export_check, '启动时记住所选通道和保存位置。仪器完成本轮扫描后自动保存 CSV。')
+        self.open_csv = self._button(results_row, '打开 CSV 绘图…', actions['open_csv'])
+        self.open_csv.pack(side='right')
+        Tooltip(self.open_csv, '选择已有的双通道 GFET CSV，生成转移曲线和狄拉克点。')
+        self.view_latest = self._button(results_row, '查看本次结果', actions['view_latest'])
+        self.view_latest.pack(side='right', padx=(0, 8))
+        Tooltip(self.view_latest, '读取本轮已导出的双通道 CSV，打开 GFET 图像和数值明细。')
+        self._menus(root, actions['exit'])
 
         status = ttk.Frame(root, padding=(20, 9), style='Console.Status.TFrame')
         status.pack(fill='x', side='bottom')
@@ -161,6 +171,11 @@ class ConsoleView:
 
     def set_control(self, widget, enabled, *, active_state='normal'):
         self._configure_changed(widget, state=active_state if enabled else 'disabled')
+        if widget in self.menu_controls:
+            menu, index = self.menu_controls[widget]
+            state = 'normal' if enabled else 'disabled'
+            if str(menu.entrycget(index, 'state')) != state:
+                menu.entryconfigure(index, state=state)
 
     def set_progress(self, text, percent=0, *, outcome='running'):
         self._set_text(self.progress_text, text)
@@ -189,14 +204,37 @@ class ConsoleView:
         self._set_text(self.feedback, message)
         self._configure_changed(self.feedback_label, style='Console.Error.TLabel' if error else 'Console.Status.TLabel')
 
+    def _menus(self, root, close):
+        bar = tk.Menu(root)
+        files = tk.Menu(bar, tearoff=False)
+        instrument = tk.Menu(bar, tearoff=False)
+        bar.add_cascade(label='文件', menu=files)
+        bar.add_cascade(label='仪器', menu=instrument)
+        root.configure(menu=bar)
+
+        def add(menu, button, label, shortcut='', key=None):
+            menu.add_command(label=label, command=button.invoke, accelerator=shortcut)
+            self.menu_controls[button] = (menu, menu.index('end'))
+            if key:
+                root.bind(key, lambda event: button.invoke(), add='+')
+
+        add(files, self.open_csv, '打开 CSV 绘图…', 'Ctrl+O', '<Control-o>')
+        add(files, self.view_latest, '查看本次结果')
+        files.add_separator()
+        add(files, self.folder_button, '选择导出文件夹…')
+        add(files, self.export, '导出 CSV')
+        files.add_separator()
+        files.add_command(label='退出', command=close)
+        add(instrument, self.refresh, '刷新状态', 'F5', '<F5>')
+        instrument.add_separator()
+        add(instrument, self.setup, '扫描参数')
+        add(instrument, self.reset, '恢复默认参数')
+
     @staticmethod
-    def _section(parent, step, title):
+    def _section(parent, title):
         section = ttk.Frame(parent, style='Console.Card.TFrame', padding=(12, 8))
         section.pack(fill='x', pady=(0, 8))
-        title_row = ttk.Frame(section, style='Console.Card.TFrame')
-        title_row.pack(fill='x', pady=(0, 6))
-        ttk.Label(title_row, text=step, style='Console.Step.TLabel', padding=(7, 2)).pack(side='left', padx=(0, 8))
-        ttk.Label(title_row, text=title, style='Console.Section.TLabel').pack(side='left')
+        ttk.Label(section, text=title, style='Console.Section.TLabel').pack(anchor='w', pady=(0, 8))
         body = ttk.Frame(section, style='Console.Card.TFrame')
         body.pack(fill='x')
         return body
@@ -221,7 +259,6 @@ class ConsoleView:
         style.configure('Console.Card.TLabel', background=SURFACE, foreground=INK)
         style.configure('Console.Muted.TLabel', background=SURFACE, foreground=MUTED)
         style.configure('Console.Section.TLabel', background=SURFACE, foreground=INK, font=(FONT, 11, 'bold'))
-        style.configure('Console.Step.TLabel', background='#E6F1F8', foreground=PRIMARY, font=(FONT, 10, 'bold'))
         style.configure('Console.Channel.TLabel', background=SURFACE, foreground=INK, font=(FONT, 10, 'bold'))
         style.configure('Console.On.TLabel', background=SURFACE, foreground='#16604C')
         style.configure('Console.Off.TLabel', background=SURFACE, foreground='#3E536A')

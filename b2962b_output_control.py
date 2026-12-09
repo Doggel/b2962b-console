@@ -331,6 +331,7 @@ def run_window():
     import tkinter as tk
     from tkinter import filedialog, messagebox
     from b2962b_console_view import ConsoleView
+    from b2962b_gfet_view import GFETResultWindow
     from b2962b_scan_form import edit_scan_parameters, read_last_profile
     from b2962b_window import show_main_window
 
@@ -343,6 +344,8 @@ def run_window():
     polling = False
     queued = None
     tracked_scan = None
+    latest_export = None
+    plot_windows = {}
     draft = None
 
     def show_states():
@@ -356,6 +359,7 @@ def run_window():
         view.set_control(view.start, not controls_busy and idle and all(outputs.get(ch) for ch in selected))
         view.set_control(view.stop, not controls_busy and scanning)
         view.set_control(view.export, not controls_busy and idle)
+        view.set_control(view.view_latest, latest_export is not None and not scanning and not controls_busy)
         both_off = all(outputs.get(channel) is False for channel in CHANNELS)
         outputs_known = all(outputs.get(channel) is not None for channel in CHANNELS)
         view.set_control(view.open_both, not controls_busy and idle and outputs_known and not all(outputs.values()))
@@ -374,7 +378,9 @@ def run_window():
             poll = root.after(900, poll_status)
 
     def show_result(result, message, *, error=False):
-        nonlocal device
+        nonlocal device, latest_export
+        if result.running:
+            latest_export = None
         device = result
         fields = device.identity.split(',')
         serial = fields[2].strip() if len(fields) > 2 else ''
@@ -671,6 +677,8 @@ def run_window():
         run(work, done, '正在读取扫描结果…')
 
     def saved_export_message(path, folder, label):
+        nonlocal latest_export
+        latest_export = path
         message = f'{label}：{path}'
         try:
             FOLDER_PREF.write_text(str(folder), encoding='utf-8')
@@ -731,19 +739,42 @@ def run_window():
         if folder:
             view.destination.set(folder)
 
+    def open_gfet(source):
+        source = Path(source).resolve()
+        window = plot_windows.get(source)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            return
+        window = GFETResultWindow(root, source).window
+        plot_windows[source] = window
+        window.bind('<Destroy>', lambda event: plot_windows.pop(source, None) if event.widget is window else None)
+
+    def view_latest():
+        if latest_export is not None:
+            open_gfet(latest_export)
+
+    def choose_csv():
+        try:
+            initial = resolve_folder(view.destination.get())
+        except (OSError, ValueError):
+            initial = preferred_folder()
+        path = filedialog.askopenfilename(parent=root, initialdir=str(initial), title='打开 GFET 扫描 CSV',
+                                          filetypes=[('CSV 数据', '*.csv')])
+        if path:
+            open_gfet(path)
+
+    def close_window():
+        if not busy:
+            root.destroy()
+
     view = ConsoleView(root, TARGETS, preferred_folder(), {
         'refresh': refresh_status, 'setup': open_scan_settings, 'reset': request_reset,
         'on': lambda channel: request_on((channel,)), 'off': request_off,
         'open_both': lambda: request_on(CHANNELS),
         'close_both': lambda: request_stop(close_outputs=True), 'stop': request_stop,
         'target_changed': lambda event: show_states(), 'start': start_scan, 'export': export_scan,
-        'folder': choose_folder,
+        'folder': choose_folder, 'open_csv': choose_csv, 'view_latest': view_latest, 'exit': close_window,
     })
-
-    def close_window():
-        if busy:
-            return
-        root.destroy()
 
     root.protocol('WM_DELETE_WINDOW', close_window)
     show_states()
