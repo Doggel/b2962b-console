@@ -31,6 +31,20 @@ jobs:
           python -m pip install -r requirements-build.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build.ps1 -Portable
+      - name: Verify the packaged Windows GUI starts
+        shell: pwsh
+        run: |
+          $extracted = Join-Path $env:RUNNER_TEMP 'b2962b-release-smoke'
+          Expand-Archive -LiteralPath dist/B2962B_Console_Windows_x64.zip -DestinationPath $extracted
+          $app = Start-Process -FilePath (Join-Path $extracted 'B2962B_Console.exe') `
+            -ArgumentList '--check-ui' -WorkingDirectory $extracted -WindowStyle Hidden -PassThru
+          if (-not $app.WaitForExit(30000)) {
+            $app.Kill($true)
+            throw 'Packaged GUI startup check timed out.'
+          }
+          if ($app.ExitCode -ne 0) {
+            throw "Packaged GUI startup check failed with exit code $($app.ExitCode)."
+          }
       - name: Publish to GitHub Releases
         shell: pwsh
         env:
@@ -54,4 +68,4 @@ jobs:
           }
           gh release create $env:RELEASE_VERSION `
             dist/B2962B_Console_Windows_x64.zip `
-            @target --title "B2962B Console $env:RELEASE_VERSION" @notes
+            @target --latest=false --title "B2962B Console $env:RELEASE_VERSION" @notes

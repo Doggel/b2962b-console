@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.4.1
+
+### 修复
+
+- 修复 v1.4.0 Windows 便携包启动时报 `Tcl data directory ... _tcl_data not found` 的问题。升级 PyInstaller 以支持内嵌 Tcl/Tk 9 资源。
+- 发布前从 Windows ZIP 解压并运行图形界面自检。自检无需连接仪器。
+- 本版本沿用 v1.4.0 的界面和功能。已有安装可以只替换 EXE，并保留原有 `b2962b_scan.toml`。
+
 ## v1.4.0
 
 ### 新增
