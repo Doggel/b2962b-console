@@ -172,7 +172,8 @@ class ChannelFields:
             self.advanced.grid()
         else:
             self.advanced.grid_remove()
-        self.trigger_choices.configure(text='收起高级触发' if visible else '展开高级触发与定时')
+        action = '收起' if visible else '展开'
+        self.trigger_choices.configure(text=f'{action}高级触发与定时')
 
     def add(self, pane, row, key, label, options=None):
         self.labels[key] = ttk.Label(pane, text=label)

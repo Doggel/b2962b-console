@@ -8,6 +8,7 @@ from b2962b_scan_form import scan_checkbox_style
 from b2962b_window import ScrollableFrame, Tooltip, align_buttons
 
 
+APP_VERSION = 'v2.1.0'
 BG = '#F3F5F9'
 SURFACE = '#FFFFFF'
 INK = '#192333'
@@ -94,7 +95,7 @@ class ConsoleView:
         style.map(checkbox_style, background=[('active', SURFACE), ('!active', SURFACE)])
 
         caption = 'B2962B 控制台 · 模拟器' if 'simulate_trigger' in actions else 'B2962B 控制台'
-        root.title(caption)
+        root.title(f'{caption} {APP_VERSION}')
         root.configure(background=BG)
         header = ttk.Frame(root, style='Console.Header.TFrame', padding=(20, 12))
         header.pack(fill='x')
