@@ -4,7 +4,7 @@ import os
 from queue import Empty, Queue
 from threading import Thread
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font, ttk
 
 from b2962b_gfet_plot import display_ranges, display_voltage, plot_gfet
 from b2962b_window import center_dialog
@@ -113,26 +113,66 @@ class GFETResultWindow:
     def numerical_results(tabs, results):
         frame = ttk.Frame(tabs, style='Console.Card.TFrame', padding=8)
         tabs.add(frame, text='数值明细')
-        columns = (('sweep', '轮次', 48), ('dirac', '狄拉克点 (V)', 94), ('current', '最小电流 (μA)', 100),
-                   ('candidates', '候选电压 (V)', 130), ('status', '判定', 155))
-        table = ttk.Treeview(frame, columns=[key for key, _, _ in columns], show='headings')
+        toolbar = ttk.Frame(frame, style='Console.Card.TFrame')
+        toolbar.pack(fill='x', side='bottom', pady=(8, 0))
+        feedback = ttk.Label(toolbar, text='表格最多显示 6 位有效数字。', style='Console.Muted.TLabel')
+        feedback.pack(side='left')
+        columns = (('sweep', '轮次', '0000'), ('dirac', '狄拉克点 (V)', '−1.23456e−100'),
+                   ('current', '最小电流 (μA)', '−1.23456e−100'),
+                   ('candidates', '候选电压 (V)', '−0.123456–0.123456 +99 处'),
+                   ('status', '判定', '多处不相邻的并列最小值'))
+        style = ttk.Style(frame)
+        metrics = font.Font(root=frame, font=style.lookup('Treeview', 'font') or 'TkDefaultFont')
+        style.configure('Console.Results.Treeview', rowheight=metrics.metrics('linespace') + 8)
+        table = ttk.Treeview(frame, columns=[key for key, _, _ in columns], show='headings',
+                             style='Console.Results.Treeview')
         scrollbar = ttk.Scrollbar(frame, orient='vertical', command=table.yview)
         scrollbar.pack(side='right', fill='y')
         horizontal = ttk.Scrollbar(frame, orient='horizontal', command=table.xview)
         horizontal.pack(side='bottom', fill='x')
         table.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
         table.pack(side='left', fill='both', expand=True)
-        for key, title, width in columns:
+        for key, title, example in columns:
+            width = max(metrics.measure(title), metrics.measure(example)) + 24
             table.heading(key, text=title)
             table.column(key, width=width, minwidth=width, anchor='w' if key == 'status' else 'center')
+
+        def display(value):
+            return format(value, '.6g') if value is not None else '—'
+
+        originals = {}
         for index, row in enumerate(results, 1):
-            table.insert('', 'end', values=(
+            candidate = '—'
+            if row.ranges_v:
+                low, high = row.ranges_v[0]
+                candidate = display(low) if low == high else f'{display(low)}–{display(high)}'
+                if len(row.ranges_v) > 1:
+                    candidate += f' +{len(row.ranges_v) - 1} 处'
+            item = table.insert('', 'end', values=(
+                index, display(row.estimate_v), display(row.min_ua), candidate, DIRAC_STATUS[row.status],
+            ))
+            originals[item] = (
                 index,
                 display_voltage(row.estimate_v) if row.estimate_v is not None else '—',
                 display_voltage(row.min_ua) if row.min_ua is not None else '—',
                 display_ranges(row.ranges_v) or '—',
                 DIRAC_STATUS[row.status],
-            ))
+            )
+
+        def copy():
+            selected = set(table.selection())
+            if selected:
+                lines = ['\t'.join(title for _, title, _ in columns)]
+                lines.extend('\t'.join(map(str, values)) for item, values in originals.items() if item in selected)
+                frame.clipboard_clear()
+                frame.clipboard_append('\n'.join(lines))
+                feedback.configure(text=f'已复制 {len(selected)} 行原始数值。')
+            return 'break'
+
+        button = ttk.Button(toolbar, text='复制原始数值', command=copy, style='Console.Blue.TButton', state='disabled')
+        button.pack(side='right')
+        table.bind('<<TreeviewSelect>>', lambda event: button.state(['!disabled' if table.selection() else 'disabled']))
+        table.bind('<Control-c>', lambda event: copy())
 
     def open_folder(self):
         try:

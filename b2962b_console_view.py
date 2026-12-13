@@ -1,10 +1,10 @@
 """Native desktop layout for the B2962B control console."""
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font, messagebox, ttk
 
 from b2962b_scan_form import scan_checkbox_style
-from b2962b_window import Tooltip
+from b2962b_window import ScrollableFrame, Tooltip, align_buttons
 
 
 BG = '#EEF3F8'
@@ -26,11 +26,13 @@ class ConsoleView:
         self.parameter_summary = tk.StringVar(root, '设置源、步长、限值与触发条件')
         self.feedback = tk.StringVar(root, '正在读取仪器状态…')
         self.progress_text = tk.StringVar(root, '未启动扫描')
+        self.scan_hint = tk.StringVar(root, '正在读取仪器状态…')
         self.auto_export = tk.BooleanVar(root, False)
         self.auto_close_outputs = tk.BooleanVar(root, False)
         self.output_labels = {}
         self.output_buttons = {}
         self.menu_controls = {}
+        self.flex_rows = []
         self._configure_styles(root)
         checkbox_style = f'Console.{scan_checkbox_style(root)}'
         style = ttk.Style(root)
@@ -39,7 +41,7 @@ class ConsoleView:
 
         root.title('B2962B 控制台')
         root.configure(background=BG)
-        header = ttk.Frame(root, style='Console.Header.TFrame', padding=(21, 14))
+        header = ttk.Frame(root, style='Console.Header.TFrame', padding=(18, 9))
         header.pack(fill='x')
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text='B2962B 控制台', style='Console.Title.TLabel').grid(row=0, column=0, sticky='w')
@@ -50,113 +52,157 @@ class ConsoleView:
         status_row = ttk.Frame(header, style='Console.Header.TFrame')
         status_row.grid(row=1, column=0, sticky='w', pady=(4, 0))
         self.connection_label = ttk.Label(status_row, textvariable=self.connection, style='Console.HeaderInfo.TLabel')
-        self.connection_label.pack(side='left')
-        ttk.Label(status_row, textvariable=self.instrument_state, style='Console.HeaderInfo.TLabel').pack(side='left')
+        self.connection_label.pack(anchor='w')
+        self.instrument_label = ttk.Label(status_row, textvariable=self.instrument_state,
+                                          style='Console.HeaderInfo.TLabel', justify='left')
 
-        content = ttk.Frame(root, style='Console.TFrame', padding=(18, 12, 18, 10))
-        content.pack(fill='both', expand=True)
-        setup_row = self._section(content, '设置参数')
-        ttk.Label(setup_row, textvariable=self.parameter_summary, style='Console.Muted.TLabel').pack(side='left')
+        status = ttk.Frame(root, padding=(18, 8), style='Console.Status.TFrame')
+        status.pack(fill='x', side='bottom')
+        self.feedback_label = ttk.Label(status, textvariable=self.feedback, style='Console.Status.TLabel',
+                                        justify='left', wraplength=680)
+        self.feedback_label.pack(fill='x')
+
+        em = font.Font(root=root, family=FONT, size=10).measure('参')
+        scroll = ScrollableFrame(root, width=max(820, 62 * em), height=max(540, 29 * em), background=BG,
+                                 style='Console.TFrame', padding=(15, 10, 15, 2))
+        scroll.pack(fill='both', expand=True)
+        content = scroll.interior
+        setup_body = self._section(content, '设置参数')
+        summary, setup_row = self._paired_row(setup_body)
+        self.parameter_label = ttk.Label(summary, textvariable=self.parameter_summary,
+                                         style='Console.Muted.TLabel', justify='left')
+        self.parameter_label.pack(anchor='w')
         self.reset = self._button(setup_row, '恢复默认参数', actions['reset'])
-        self.reset.pack(side='right')
         Tooltip(self.reset, '确认后复位仪器，恢复 CH1 和 CH2 的仪器初始设置。')
         self.setup = self._button(setup_row, '扫描参数', actions['setup'])
-        self.setup.pack(side='right', padx=(10, 7))
+        align_buttons((self.setup, self.reset))
         Tooltip(self.setup, '打开双通道设置，可编辑扫描参数、导入或保存 TOML。')
 
         output_row = self._section(content, '通道输出')
-        for index, channel in enumerate((1, 2)):
-            column = index * 2
-            output_row.columnconfigure(column, weight=1, uniform='outputs')
+        self.output_row = output_row
+        self.channel_rows = []
+        for channel in (1, 2):
             channel_row = ttk.Frame(output_row, style='Console.Card.TFrame')
-            channel_row.grid(row=0, column=column, sticky='ew')
+            self.channel_rows.append(channel_row)
             ttk.Label(channel_row, text=f'CH{channel}', style='Console.Channel.TLabel').pack(side='left')
             status = ttk.Label(channel_row, text='未确认', style='Console.Unknown.TLabel')
             status.pack(side='left', padx=(9, 6))
             self.output_labels[channel] = status
-            off = self._button(channel_row, '关闭输出', lambda ch=channel: actions['off'](ch), role='Stop')
-            off.pack(side='right')
-            on = self._button(channel_row, '开启输出', lambda ch=channel: actions['on'](ch))
-            on.pack(side='right', padx=(0, 6))
+            channel_actions = ttk.Frame(channel_row, style='Console.Card.TFrame')
+            channel_actions.pack(side='right')
+            on = self._button(channel_actions, '开启输出', lambda ch=channel: actions['on'](ch))
+            off = self._button(channel_actions, '关闭输出', lambda ch=channel: actions['off'](ch), role='Stop')
             Tooltip(on, f'核对源模式和初始值后开启 CH{channel} 输出。')
             Tooltip(off, f'关闭 CH{channel} 的仪器输出。')
             self.output_buttons[channel] = on, off
-        ttk.Separator(output_row, orient='vertical', style='Console.Vertical.TSeparator').grid(
-            row=0, column=1, sticky='ns', padx=12, pady=3)
+        self.output_divider = ttk.Separator(output_row, orient='vertical', style='Console.Vertical.TSeparator')
         self.auto_close_check = ttk.Checkbutton(output_row, text='扫描完成后关闭两路输出',
                                                 variable=self.auto_close_outputs, style=checkbox_style)
-        self.auto_close_check.grid(row=1, column=0, sticky='w', pady=(8, 0))
         Tooltip(self.auto_close_check, '勾选后，本轮扫描结束时关闭 CH1 和 CH2，包括仅用作偏置的通道。')
-        output_actions = ttk.Frame(output_row, style='Console.Card.TFrame')
-        output_actions.grid(row=1, column=2, sticky='e', pady=(8, 0))
+        self.output_actions = output_actions = ttk.Frame(output_row, style='Console.Card.TFrame')
         self.open_both = self._button(output_actions, '开启两路输出', actions['open_both'])
-        self.open_both.pack(side='left', padx=(0, 8))
-        Tooltip(self.open_both, '一次核对 CH1 和 CH2 的设定值和限值，开启尚未开启的输出。')
         self.close_both = self._button(output_actions, '关闭两路输出', actions['close_both'], role='Stop')
-        self.close_both.pack(side='left')
+        align_buttons(*self.output_buttons.values(), (self.open_both, self.close_both))
+        Tooltip(self.open_both, '一次核对 CH1 和 CH2 的设定值和限值，开启尚未开启的输出。')
         Tooltip(self.close_both, '先结束正在进行的扫描，再关闭 CH1 和 CH2 输出。')
 
         scan_body = self._section(content, '扫描')
-        scan_row = ttk.Frame(scan_body, style='Console.Card.TFrame')
-        scan_row.pack(fill='x')
+        scan_row, scan_actions = self._paired_row(scan_body)
         ttk.Label(scan_row, text='扫描与导出通道', style='Console.Card.TLabel').pack(side='left', padx=(0, 8))
         self.pick = ttk.Combobox(scan_row, textvariable=self.target, values=list(targets), width=13,
                                  state='readonly', style='Console.TCombobox')
         self.pick.pack(side='left')
         self.pick.bind('<<ComboboxSelected>>', actions['target_changed'])
-        ttk.Label(scan_row, text='再次扫描会覆盖数据。', style='Console.Muted.TLabel').pack(
-            side='left', padx=(10, 0))
-        self.stop = self._button(scan_row, '终止扫描', actions['stop'], role='Stop')
-        self.stop.pack(side='right', padx=(8, 0))
+        scroll.bind_combobox(self.pick)
+        self.waveform = self._button(scan_actions, '实时波形', actions['waveform'])
+        Tooltip(self.waveform, '打开实时记录窗口，查看并保存 CH1 或 CH2 的电流随时间变化。')
+        self.stop = self._button(scan_actions, '终止扫描', actions['stop'], role='Stop')
         Tooltip(self.stop, '结束本轮采集，输出可继续保持开启。')
-        self.start = self._button(scan_row, '启动扫描', actions['start'])
-        self.start.pack(side='right')
+        self.start = self._button(scan_actions, '启动扫描', actions['start'])
+        align_buttons((self.start, self.stop, self.waveform))
         Tooltip(self.start, '启动所选通道的扫描。设置为外部触发时，仪器会等待相应信号。')
+        self.scan_hint_label = ttk.Label(scan_body, textvariable=self.scan_hint,
+                                         style='Console.Muted.TLabel', justify='left')
+        self.scan_hint_label.pack(fill='x', pady=(6, 0))
         progress_row = ttk.Frame(scan_body, style='Console.Card.TFrame')
         progress_row.pack(fill='x', pady=(9, 0))
-        ttk.Label(progress_row, textvariable=self.progress_text, style='Console.Card.TLabel').pack(side='right')
+        self.progress_label = ttk.Label(progress_row, textvariable=self.progress_text,
+                                        style='Console.Card.TLabel', justify='left')
+        self.progress_label.pack(anchor='w')
         self.progress = ttk.Progressbar(progress_row, mode='determinate', maximum=100,
                                         style='Console.Horizontal.TProgressbar')
-        self.progress.pack(side='left', fill='x', expand=True, padx=(0, 12))
+        self.progress.pack(fill='x', pady=(4, 0))
 
         export_body = self._section(content, '导出与查看')
-        export_row = ttk.Frame(export_body, style='Console.Card.TFrame')
-        export_row.pack(fill='x')
+        export_row, export_actions = self._paired_row(export_body)
         ttk.Label(export_row, text='保存到', style='Console.Card.TLabel').pack(side='left', padx=(0, 8))
-        self.folder_entry = ttk.Entry(export_row, textvariable=self.destination, width=30, style='Console.TEntry')
+        self.folder_entry = ttk.Entry(export_row, textvariable=self.destination, width=20, style='Console.TEntry')
         self.folder_entry.pack(side='left', fill='x', expand=True)
-        self.export = self._button(export_row, '导出 CSV', actions['export'])
-        self.export.pack(side='right', padx=(8, 0))
+        self.export = self._button(export_actions, '导出 CSV', actions['export'])
         Tooltip(self.export, '将所选通道最近一轮已采集的数据写入 CSV。')
-        self.folder_button = self._button(export_row, '选择文件夹…', actions['folder'])
-        self.folder_button.pack(side='right', padx=(8, 0))
+        self.folder_button = self._button(export_actions, '选择文件夹…', actions['folder'])
         Tooltip(self.folder_button, '选择 CSV 文件的保存位置。')
-        results_row = ttk.Frame(export_body, style='Console.Card.TFrame')
-        results_row.pack(fill='x', pady=(8, 0))
-        self.auto_export_check = ttk.Checkbutton(results_row, text='扫描完成后自动导出',
+        export_options, results_row = self._paired_row(export_body, top=6)
+        self.auto_export_check = ttk.Checkbutton(export_options, text='扫描完成后自动导出',
                                                  variable=self.auto_export, style=checkbox_style)
-        self.auto_export_check.pack(side='left')
+        self.auto_export_check.pack(anchor='w')
         Tooltip(self.auto_export_check, '启动时记住所选通道和保存位置。仪器完成本轮扫描后自动保存 CSV。')
         self.open_csv = self._button(results_row, '打开 CSV 绘图…', actions['open_csv'])
-        self.open_csv.pack(side='right')
         Tooltip(self.open_csv, '选择已有的双通道 GFET CSV，生成转移曲线和狄拉克点。')
         self.view_latest = self._button(results_row, '查看本次结果', actions['view_latest'])
-        self.view_latest.pack(side='right', padx=(0, 8))
+        align_buttons((self.folder_button, self.export), (self.view_latest, self.open_csv))
         Tooltip(self.view_latest, '读取本轮已导出的双通道 CSV，打开 GFET 图像和数值明细。')
-        self._menus(root, actions['exit'])
+        self._menus(root, targets, actions)
 
-        status = ttk.Frame(root, padding=(20, 9), style='Console.Status.TFrame')
-        status.pack(fill='x', side='bottom')
-        self.feedback_label = ttk.Label(status, textvariable=self.feedback, style='Console.Status.TLabel',
-                                        justify='left', wraplength=680)
-        self.feedback_label.pack(fill='x')
+        self.stacked = None
         root.bind('<Configure>', self._set_wrap, add='+')
+        scroll.canvas.bind('<Configure>', lambda event: self._reflow(event.width), add='+')
         root.update_idletasks()
-        root.minsize(max(root.winfo_reqwidth(), 650), root.winfo_reqheight())
+        self._reflow(scroll.canvas.winfo_reqwidth())
+        root.minsize(max(430, 31 * em), max(340, 16 * em))
 
     def _set_wrap(self, event):
         if event.widget is self.feedback_label.winfo_toplevel():
-            self._configure_changed(self.feedback_label, wraplength=max(100, event.width - 40))
+            self._configure_changed(self.feedback_label, wraplength=max(100, event.width - 36))
+            self._configure_changed(self.instrument_label, wraplength=max(100, event.width - 170))
+
+    def _reflow(self, width):
+        for label in (self.parameter_label, self.progress_label, self.scan_hint_label):
+            self._configure_changed(label, wraplength=max(100, width - 54))
+        for left, right in self.flex_rows:
+            stacked = width - 54 < left.winfo_reqwidth() + right.winfo_reqwidth() + 12
+            left.grid(row=0, column=0, columnspan=2 if stacked else 1, sticky='ew')
+            right.grid(row=1 if stacked else 0, column=0 if stacked else 1,
+                       columnspan=2 if stacked else 1, sticky='e',
+                       padx=0 if stacked else (12, 0), pady=(6, 0) if stacked else 0)
+        first, second = self.channel_rows
+        needed = first.winfo_reqwidth() + second.winfo_reqwidth() + 25
+        stacked = width - 54 < needed
+        if self.stacked == stacked:
+            return
+        self.stacked = stacked
+        first.grid(row=0, column=0, sticky='ew', columnspan=3 if stacked else 1)
+        if stacked:
+            self.output_divider.grid_remove()
+            second.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(6, 0))
+            self.auto_close_check.grid(row=2, column=0, columnspan=3, sticky='w', pady=(8, 0))
+            self.output_actions.grid(row=3, column=0, columnspan=3, sticky='e', pady=(6, 0))
+        else:
+            self.output_divider.grid(row=0, column=1, sticky='ns', padx=12, pady=3)
+            second.grid(row=0, column=2, columnspan=1, sticky='ew', pady=0)
+            self.auto_close_check.grid(row=1, column=0, columnspan=1, sticky='w', pady=(8, 0))
+            self.output_actions.grid(row=1, column=2, columnspan=1, sticky='e', pady=(8, 0))
+        for column in (0, 2):
+            self.output_row.columnconfigure(column, weight=1, uniform='' if stacked else 'outputs')
+
+    def _paired_row(self, section, *, top=0):
+        pair = ttk.Frame(section, style='Console.Card.TFrame')
+        pair.pack(fill='x', pady=(top, 0))
+        pair.columnconfigure(0, weight=1)
+        left = ttk.Frame(pair, style='Console.Card.TFrame')
+        right = ttk.Frame(pair, style='Console.Card.TFrame')
+        self.flex_rows.append((left, right))
+        return left, right
 
     @staticmethod
     def _configure_changed(widget, **options):
@@ -171,8 +217,7 @@ class ConsoleView:
 
     def set_control(self, widget, enabled, *, active_state='normal'):
         self._configure_changed(widget, state=active_state if enabled else 'disabled')
-        if widget in self.menu_controls:
-            menu, index = self.menu_controls[widget]
+        for menu, index in self.menu_controls.get(widget, ()):
             state = 'normal' if enabled else 'disabled'
             if str(menu.entrycget(index, 'state')) != state:
                 menu.entryconfigure(index, state=state)
@@ -198,23 +243,29 @@ class ConsoleView:
         self._set_text(self.connection, text)
         self._configure_changed(self.connection_label,
                                 style='Console.Online.TLabel' if connected else 'Console.HeaderInfo.TLabel')
-        self._set_text(self.instrument_state, f'  |  {status}' if status else '')
+        self._set_text(self.instrument_state, status)
+        if status and not self.instrument_label.winfo_manager():
+            self.instrument_label.pack(anchor='w')
+        elif not status:
+            self.instrument_label.pack_forget()
 
     def set_feedback(self, message, error=False):
         self._set_text(self.feedback, message)
         self._configure_changed(self.feedback_label, style='Console.Error.TLabel' if error else 'Console.Status.TLabel')
 
-    def _menus(self, root, close):
+    def _menus(self, root, targets, actions):
         bar = tk.Menu(root)
         files = tk.Menu(bar, tearoff=False)
         instrument = tk.Menu(bar, tearoff=False)
-        bar.add_cascade(label='文件', menu=files)
-        bar.add_cascade(label='仪器', menu=instrument)
+        outputs = tk.Menu(bar, tearoff=False)
+        scan = tk.Menu(bar, tearoff=False)
+        for label, menu in (('文件', files), ('仪器', instrument), ('通道输出', outputs), ('扫描', scan)):
+            bar.add_cascade(label=label, menu=menu, underline=0)
         root.configure(menu=bar)
 
         def add(menu, button, label, shortcut='', key=None):
             menu.add_command(label=label, command=button.invoke, accelerator=shortcut)
-            self.menu_controls[button] = (menu, menu.index('end'))
+            self.menu_controls.setdefault(button, []).append((menu, menu.index('end')))
             if key:
                 root.bind(key, lambda event: button.invoke(), add='+')
 
@@ -223,12 +274,37 @@ class ConsoleView:
         files.add_separator()
         add(files, self.folder_button, '选择导出文件夹…')
         add(files, self.export, '导出 CSV')
+        files.add_checkbutton(label='扫描完成后自动导出', variable=self.auto_export)
+        self.menu_controls[self.auto_export_check] = [(files, files.index('end'))]
         files.add_separator()
-        files.add_command(label='退出', command=close)
+        files.add_command(label='退出', command=actions['exit'])
         add(instrument, self.refresh, '刷新状态', 'F5', '<F5>')
+        instrument.add_command(label='查看当前状态', command=lambda: self._show_status(root))
         instrument.add_separator()
         add(instrument, self.setup, '扫描参数')
         add(instrument, self.reset, '恢复默认参数')
+        for channel, (on, off) in self.output_buttons.items():
+            add(outputs, on, f'开启 CH{channel} 输出')
+            add(outputs, off, f'关闭 CH{channel} 输出')
+        outputs.add_separator()
+        add(outputs, self.open_both, '开启两路输出')
+        add(outputs, self.close_both, '关闭两路输出')
+        outputs.add_checkbutton(label='扫描完成后关闭两路输出', variable=self.auto_close_outputs)
+        self.menu_controls[self.auto_close_check] = [(outputs, outputs.index('end'))]
+        for target in targets:
+            scan.add_radiobutton(label=f'扫描与导出通道 · {target}', variable=self.target, value=target,
+                                 command=lambda: actions['target_changed'](None))
+            self.menu_controls.setdefault(self.pick, []).append((scan, scan.index('end')))
+        scan.add_separator()
+        add(scan, self.start, '启动扫描')
+        add(scan, self.stop, '终止扫描')
+        add(scan, self.waveform, '实时波形')
+
+    def _show_status(self, root):
+        output = ' · '.join(f'CH{channel} {label.cget("text")}' for channel, label in self.output_labels.items())
+        lines = (self.connection.get(), self.instrument_state.get(), output, self.progress_text.get(),
+                 self.scan_hint.get(), self.feedback.get())
+        messagebox.showinfo('仪器和扫描状态', '\n'.join(line for line in lines if line), parent=root)
 
     @staticmethod
     def _section(parent, title):
@@ -253,7 +329,7 @@ class ConsoleView:
         style.configure('Console.Card.TFrame', background=SURFACE, bordercolor=BORDER, relief='flat')
         style.configure('Console.Vertical.TSeparator', background=BORDER)
         style.configure('Console.Status.TFrame', background='#E3EBF5')
-        style.configure('Console.Title.TLabel', background=NAVY, foreground='#FFFFFF', font=(FONT, 18, 'bold'))
+        style.configure('Console.Title.TLabel', background=NAVY, foreground='#FFFFFF', font=(FONT, 16, 'bold'))
         style.configure('Console.HeaderInfo.TLabel', background=NAVY, foreground='#D6E3F0')
         style.configure('Console.Online.TLabel', background=NAVY, foreground='#B5EDD5')
         style.configure('Console.Card.TLabel', background=SURFACE, foreground=INK)
@@ -273,12 +349,12 @@ class ConsoleView:
             style.configure(f'{prefix}.Horizontal.TProgressbar', background=color, troughcolor='#E2EAF4',
                             bordercolor='#CCD8E6', lightcolor=color, darkcolor=color, thickness=9)
 
-        for role, background, active, padding in (
-            ('Blue', '#426484', '#345370', (10, 5)),
-            ('Stop', '#AC2E32', '#872125', (7, 5)),
+        for role, background, active in (
+            ('Blue', '#426484', '#345370'),
+            ('Stop', '#AC2E32', '#872125'),
         ):
             name = f'Console.{role}.TButton'
-            style.configure(name, background=background, foreground='#FFFFFF', padding=padding,
+            style.configure(name, background=background, foreground='#FFFFFF', padding=(10, 5),
                             borderwidth=0, focusthickness=0, relief='flat')
             style.map(name, background=[('disabled', '#ECEFF3'), ('pressed', active),
                                         ('active', active), ('focus', active)],

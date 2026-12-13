@@ -1,6 +1,7 @@
 """Editable B2962B scan parameters backed by the existing SCPI planner."""
 
 import json
+import math
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -9,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import tomllib
 
 from b2962b_configure import TRIGGERS, build_plan
-from b2962b_window import Tooltip, center_dialog
+from b2962b_window import ScrollableFrame, Tooltip, align_buttons, center_dialog
 
 
 SOURCES = {'电压源': 'voltage', '电流源': 'current'}
@@ -83,11 +84,16 @@ def read_last_profile(preference, template):
 
 
 class ChannelFields:
-    def __init__(self, page, channel):
+    def __init__(self, scroll, channel):
+        self.scroll = scroll
+        page = scroll.interior
         self.channel = channel
         self.fields = {}
         self.widgets = {}
         self.labels = {}
+        self.errors = {}
+        self.loaded = {}
+        self.stacked = None
         self.enabled = tk.BooleanVar(page)
         self.round_trip = tk.BooleanVar(page)
         self.pulse = tk.BooleanVar(page)
@@ -95,10 +101,10 @@ class ChannelFields:
         self.measure_current = tk.BooleanVar(page)
         scan_checkbox(page, text=f'下发 CH{channel} 参数', variable=self.enabled).grid(
             column=0, row=0, columnspan=2, sticky='w', pady=(0, 7))
-        source = ttk.LabelFrame(page, text='源与扫描', padding=9)
-        sense = ttk.LabelFrame(page, text='测量与触发', padding=9)
+        self.source = source = ttk.LabelFrame(page, text='源与扫描', padding=9)
+        self.sense = sense = ttk.LabelFrame(page, text='测量与定时', padding=9)
         source.grid(row=1, column=0, sticky='nsew', padx=(0, 6))
-        sense.grid(row=1, column=1, sticky='nsew', padx=(6, 0))
+        sense.grid(row=1, column=1, sticky='new', padx=(6, 0))
         for column in range(2):
             page.columnconfigure(column, weight=1)
         for section in (source, sense):
@@ -111,13 +117,13 @@ class ChannelFields:
         self.add(source, 4, 'start', '起点')
         self.add(source, 5, 'stop', '终点')
         self.add(source, 6, 'step', '步长')
-        self.add(source, 7, 'points', '点数（对数或旧模板）')
+        self.add(source, 7, 'points', '点数')
         self.add(source, 8, 'values', '列表值（逗号分隔）')
         self.widgets['round_trip'] = scan_checkbox(source, text='往返扫描', variable=self.round_trip)
-        self.widgets['round_trip'].grid(row=9, column=0, columnspan=2, sticky='w', pady=2)
+        self.widgets['round_trip'].grid(row=18, column=0, columnspan=2, sticky='w', pady=2)
         self.widgets['pulse'] = scan_checkbox(source, text='脉冲输出', variable=self.pulse,
                                                command=self.update_fields)
-        self.widgets['pulse'].grid(row=10, column=0, columnspan=2, sticky='w', pady=2)
+        self.widgets['pulse'].grid(row=20, column=0, columnspan=2, sticky='w', pady=2)
         self.add(source, 11, 'delay_s', '脉冲延时 (s)')
         self.add(source, 12, 'width_s', '脉冲宽度 (s)')
 
@@ -127,28 +133,63 @@ class ChannelFields:
         scan_checkbox(measure, text='测量电流', variable=self.measure_current).pack(side='left')
         self.add(sense, 1, 'wire', '接线方式', ('2', '4'))
         self.add(sense, 2, 'nplc', '积分时间 (NPLC 或 auto)')
-        self.add(sense, 3, 'trigger_source', '源触发', TRIGGER_CHOICES)
-        self.add(sense, 4, 'trigger_acquire', '测量触发', TRIGGER_CHOICES)
-        self.add(sense, 5, 'period_s', '定时周期 (s)')
-        self.add(sense, 6, 'source_delay_s', '源触发延时 (s)')
-        self.add(sense, 7, 'acquire_delay_s', '测量触发延时 (s)')
-        self.add(sense, 8, 'source_count', '源触发次数')
-        self.add(sense, 9, 'acquire_count', '测量触发次数')
-        self.add(sense, 10, 'repeat', '重复次数')
-        ttk.Label(sense, text='触发次数留空时按本轮点数计算。\nBUS、INT 和 EXT 需要相应触发事件。',
-                  justify='left').grid(row=11, column=0, columnspan=2, sticky='w', pady=(8, 0))
+        self.trigger_choices = ttk.Button(sense, command=self.toggle_trigger, takefocus=True)
+        self.trigger_choices.grid(row=6, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.advanced = ttk.Frame(sense)
+        self.advanced.columnconfigure(1, weight=1)
+        self.advanced.grid(row=7, column=0, columnspan=2, sticky='ew', pady=(6, 0))
+        self.add(self.advanced, 0, 'trigger_source', '源触发', TRIGGER_CHOICES)
+        self.add(self.advanced, 1, 'trigger_acquire', '测量触发', TRIGGER_CHOICES)
+        self.add(self.advanced, 2, 'period_s', '定时周期 (s)')
+        self.add(self.advanced, 3, 'source_delay_s', '源触发延时 (s)')
+        self.add(self.advanced, 4, 'acquire_delay_s', '测量触发延时 (s)')
+        self.add(self.advanced, 5, 'source_count', '源触发次数')
+        self.add(self.advanced, 6, 'acquire_count', '测量触发次数')
+        self.add(self.advanced, 7, 'repeat', '重复次数')
+        label_width = max(label.winfo_reqwidth() for label in self.labels.values()
+                          if label.master in (sense, self.advanced)) + 8
+        sense.columnconfigure(0, minsize=label_width)
+        self.advanced.columnconfigure(0, minsize=label_width)
+        ttk.Label(self.advanced, text='触发次数留空时按本轮点数计算。\nBUS、INT 和 EXT 需要相应触发事件。',
+                  justify='left').grid(row=16, column=0, columnspan=2, sticky='w', pady=(8, 0))
+
+    def reflow(self, width):
+        page = self.source.master
+        stacked = width < self.source.winfo_reqwidth() + self.sense.winfo_reqwidth() + 38
+        if self.stacked == stacked:
+            return
+        self.stacked = stacked
+        self.source.grid_configure(columnspan=2 if stacked else 1, padx=0 if stacked else (0, 6))
+        self.sense.grid_configure(row=2 if stacked else 1, column=0 if stacked else 1,
+                                  columnspan=2 if stacked else 1, padx=0 if stacked else (6, 0),
+                                  pady=(8, 0) if stacked else 0)
+
+    def toggle_trigger(self):
+        self.show_trigger(not self.advanced.winfo_manager())
+
+    def show_trigger(self, visible):
+        if visible:
+            self.advanced.grid()
+        else:
+            self.advanced.grid_remove()
+        self.trigger_choices.configure(text='收起高级触发' if visible else '展开高级触发与定时')
 
     def add(self, pane, row, key, label, options=None):
         self.labels[key] = ttk.Label(pane, text=label)
-        self.labels[key].grid(row=row, column=0, sticky='w', padx=(0, 8), pady=2)
+        self.labels[key].grid(row=2 * row, column=0, sticky='w', padx=(0, 8), pady=2)
         value = self.fields[key] = tk.StringVar(pane)
         if options:
             widget = ttk.Combobox(pane, textvariable=value, values=list(options), width=16, state='readonly')
             widget.bind('<<ComboboxSelected>>', lambda event: self.update_fields())
+            self.scroll.bind_combobox(widget)
         else:
-            widget = ttk.Entry(pane, textvariable=value, width=18)
-        widget.grid(row=row, column=1, sticky='ew', pady=2)
+            widget = ttk.Entry(pane, textvariable=value, width=18, style='ScanField.TEntry')
+            widget.bind('<FocusOut>', lambda event: self.validate_field(key))
+        widget.grid(row=2 * row, column=1, sticky='ew', pady=2)
         self.widgets[key] = widget
+        self.errors[key] = ttk.Label(pane, foreground='#932E2E', justify='left', wraplength=240)
+        self.errors[key].grid(row=2 * row + 1, column=0, columnspan=2, sticky='w')
+        self.errors[key].grid_remove()
 
     def load(self, values):
         self.loaded = values
@@ -188,6 +229,11 @@ class ChannelFields:
         self.measure_voltage.set('voltage' in measurement)
         self.measure_current.set('current' in measurement)
         self.update_fields()
+        for key in self.errors:
+            self.mark_field(key)
+        self.show_trigger(any(value != {'source': 'AINT', 'acquire': 'AINT', 'repeat': 1,
+                                        'source_delay_s': 0, 'acquire_delay_s': 0}.get(key)
+                              for key, value in trigger.items()))
 
     def update_fields(self):
         mode = MODES.get(self.fields['mode'].get())
@@ -199,10 +245,73 @@ class ChannelFields:
         ranged = mode in ('linear', 'log')
         pulse_enabled = mode != 'fixed' and self.pulse.get()
         timed = any(self.fields[k].get() == 'TIM' for k in ('trigger_source', 'trigger_acquire'))
-        for key, enabled in {'start': ranged, 'stop': ranged, 'step': mode == 'linear', 'points': mode == 'log',
+        legacy = mode == 'linear' and self.uses_legacy_points()
+        self.labels['points'].configure(text='点数（步长留空时使用）' if legacy else '点数')
+        for key, enabled in {'start': ranged, 'stop': ranged, 'step': mode == 'linear',
+                             'points': mode == 'log' or legacy,
                              'values': mode == 'list', 'round_trip': ranged, 'pulse': mode != 'fixed',
                              'delay_s': pulse_enabled, 'width_s': pulse_enabled, 'period_s': timed}.items():
-            self.widgets[key].configure(state='normal' if enabled else 'disabled')
+            widgets = [self.widgets[key]]
+            if key in self.labels:
+                widgets.append(self.labels[key])
+            for widget in widgets:
+                if enabled:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+            if not enabled and key in self.errors:
+                self.mark_field(key)
+
+    def uses_legacy_points(self):
+        return not self.fields['step'].get().strip() and 'points' in self.loaded and 'step' not in self.loaded
+
+    def mark_field(self, key, message=''):
+        label = self.errors[key]
+        self.widgets[key].state(['invalid' if message else '!invalid'])
+        if message:
+            label.configure(text=message)
+            label.grid()
+        else:
+            label.grid_remove()
+
+    def parse_field(self, key):
+        text = self.fields[key].get().strip()
+        if key in ('source_count', 'acquire_count') and not text:
+            return None
+        if key == 'nplc' and text.lower() == 'auto':
+            return 'auto'
+        if key == 'step' and self.uses_legacy_points():
+            return None
+        if key == 'values':
+            values = [float(value) for value in re.split(r'[,，\s]+', text) if value]
+            if values and all(math.isfinite(value) for value in values):
+                return values
+            raise ValueError('请输入至少一个有限数值。')
+        value = int(text) if key in ('wire', 'points', 'source_count', 'acquire_count', 'repeat') else float(text)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError('请输入有限数值。')
+        return value
+
+    def validate_field(self, key):
+        if key == 'step':
+            self.update_fields()
+        if self.widgets[key].winfo_manager():
+            try:
+                self.parse_field(key)
+            except ValueError:
+                self.mark_field(key, self.field_hint(key))
+            else:
+                self.mark_field(key)
+
+    @staticmethod
+    def field_hint(key):
+        if key == 'values':
+            return '请输入用逗号分隔的数字。'
+        if key in ('points', 'source_count', 'acquire_count', 'repeat'):
+            return '请输入整数。'
+        if key == 'nplc':
+            return '请输入数值或 auto。'
+        return '请输入有效数值。'
 
     def read(self, *, include_disabled=False):
         if not include_disabled and not self.enabled.get():
@@ -211,43 +320,40 @@ class ChannelFields:
         def field(key):
             return self.fields[key].get().strip()
 
-        def numeric(key, kind=float):
+        def numeric(key):
             try:
-                return kind(field(key))
+                value = self.parse_field(key)
             except ValueError as error:
-                raise ValueError(f'CH{self.channel}「{self.labels[key].cget("text")}」请输入有效数值。') from error
+                raise ValueError(f'ch{self.channel}.{key} {self.field_hint(key)}') from error
+            self.mark_field(key)
+            return value
 
         mode = MODES[field('mode')]
-        nplc = 'auto' if field('nplc').lower() == 'auto' else numeric('nplc')
         settings = {
             'enabled': self.enabled.get(), 'source': SOURCES[field('source')], 'mode': mode,
             'initial': numeric('initial'), 'compliance': numeric('compliance'),
             'measure': [name for name, checked in (('voltage', self.measure_voltage), ('current', self.measure_current))
                         if checked.get()],
-            'wire': numeric('wire', int), 'nplc': nplc,
+            'wire': numeric('wire'), 'nplc': numeric('nplc'),
         }
         if mode in ('linear', 'log'):
             settings.update(start=numeric('start'), stop=numeric('stop'), round_trip=self.round_trip.get())
-            legacy_points = not field('step') and 'points' in self.loaded and 'step' not in self.loaded
-            key = 'points' if mode == 'log' or legacy_points else 'step'
-            settings[key] = numeric(key, float if key == 'step' else int)
+            key = 'points' if mode == 'log' or self.uses_legacy_points() else 'step'
+            settings[key] = numeric(key)
         if mode == 'list':
-            try:
-                settings['values'] = [float(value) for value in re.split(r'[,，\s]+', field('values')) if value]
-            except ValueError as error:
-                raise ValueError(f'CH{self.channel} 列表值须为逗号分隔的数字。') from error
+            settings['values'] = numeric('values')
         if mode != 'fixed' and self.pulse.get():
             settings['pulse'] = {key: numeric(key) for key in ('delay_s', 'width_s')}
         trigger = settings['trigger'] = {
             'source': field('trigger_source'), 'acquire': field('trigger_acquire'),
             'source_delay_s': numeric('source_delay_s'), 'acquire_delay_s': numeric('acquire_delay_s'),
-            'repeat': numeric('repeat', int),
+            'repeat': numeric('repeat'),
         }
         if 'TIM' in (trigger['source'], trigger['acquire']):
             trigger['period_s'] = numeric('period_s')
         for key in ('source_count', 'acquire_count'):
             if field(key):
-                trigger[key] = numeric(key, int)
+                trigger[key] = numeric(key)
         return settings
 
 
@@ -258,20 +364,31 @@ def edit_scan_parameters(parent, starting, template_path):
     dialog.transient(parent)
     layout = ttk.Frame(dialog, padding=12)
     layout.pack(fill='both', expand=True)
+    style = ttk.Style(dialog)
+    style.map('ScanField.TEntry', fieldbackground=[('invalid', '#FDEBEC')])
     grouped = tk.BooleanVar(dialog)
     group_check = scan_checkbox(layout, text='CH1 和 CH2 同步分组', variable=grouped)
     group_check.pack(anchor='w', pady=(0, 6))
     Tooltip(group_check, '协调双通道的扫描和采样时序。下发时两路都需启用，并匹配触发设置。')
-    tabs = ttk.Notebook(layout)
-    tabs.pack(fill='both', expand=True)
-    channels = {}
-    for channel in (1, 2):
-        page = ttk.Frame(tabs, padding=8)
-        tabs.add(page, text=f'CH{channel}')
-        channels[channel] = ChannelFields(page, channel)
-
+    footer = ttk.Frame(layout)
+    footer.pack(side='bottom', fill='x', pady=(8, 0))
     status = tk.StringVar(dialog)
-    ttk.Label(layout, textvariable=status, wraplength=670).pack(fill='x', pady=(8, 4))
+    status_label = ttk.Label(footer, textvariable=status, wraplength=670, justify='left')
+    status_label.pack(fill='x', pady=(0, 6))
+    layout.bind('<Configure>', lambda event: status_label.configure(wraplength=max(100, event.width - 24)))
+    tabs = ttk.Notebook(layout, width=760, height=390)
+    tabs.pack(fill='both', expand=True)
+    tabs.enable_traversal()
+    channels = {}
+    pages = {}
+    for channel in (1, 2):
+        page = ScrollableFrame(tabs, width=760, height=390, background=style.lookup('TFrame', 'background'),
+                               padding=8)
+        tabs.add(page, text=f'CH{channel}')
+        pages[channel] = page
+        form = channels[channel] = ChannelFields(page, channel)
+        page.interior.bind('<Configure>', lambda event, fields=form: fields.reflow(event.width), add='+')
+
     selected = None
     preset_path = None
 
@@ -291,6 +408,34 @@ def edit_scan_parameters(parent, starting, template_path):
         return {'group_channels': grouped.get(), **{
             f'ch{ch}': form.read(include_disabled=include_disabled) for ch, form in channels.items()
         }}
+
+    def show_error(error):
+        text = str(error)
+        match = re.match(r'ch([12])(?:\.(?:trigger\.|pulse\.)?([a-z_]+))?', text)
+        if match:
+            ch = int(match[1])
+            form = channels[ch]
+            key = match[2]
+            if key == 'source' and '.trigger.' in text:
+                key = 'trigger_source'
+            elif key == 'acquire':
+                key = 'trigger_acquire'
+            elif key is None and ('step 的整数倍' in text or '由步长计算' in text):
+                key = 'step'
+            elif key is None and '起止值' in text:
+                key = 'stop'
+            if key in form.fields and form.widgets[key].winfo_manager():
+                tabs.select(pages[ch])
+                widget = form.widgets[key]
+                if widget.master is form.advanced:
+                    form.show_trigger(True)
+                detail = text[match.end():].lstrip()
+                label = form.labels[key].cget('text')
+                form.mark_field(key, detail)
+                widget.focus_set()
+                dialog.after_idle(pages[ch].reveal, widget)
+                text = f'CH{ch}「{label}」{detail}'
+        status.set(text)
 
     def import_preset():
         nonlocal preset_path
@@ -326,7 +471,10 @@ def edit_scan_parameters(parent, starting, template_path):
                 address = read_template(template_path).get('address', '')
                 profile = {'address': address, **profile}
             write_preset(path, profile)
-        except (OSError, ValueError, KeyError) as error:
+        except (ValueError, KeyError) as error:
+            show_error(error)
+            return
+        except OSError as error:
             messagebox.showwarning('无法保存参数', str(error), parent=dialog)
             return
         preset_path = path
@@ -338,9 +486,7 @@ def edit_scan_parameters(parent, starting, template_path):
             profile = current_profile()
             _, group, plans = build_plan(profile)
         except (ValueError, KeyError) as error:
-            status.set(str(error))
-            if apply_settings:
-                messagebox.showwarning('参数未下发', str(error), parent=dialog)
+            show_error(error)
             return
         if apply_settings:
             selected = profile, group, plans
@@ -349,32 +495,39 @@ def edit_scan_parameters(parent, starting, template_path):
             status.set('  ·  '.join(f'CH{ch} 每轮 {points} 点，源触发 {timing[0][1]} 次，测量触发 {timing[1][1]} 次'
                                      for ch, (_, _, timing, points, _) in plans.items()))
 
-    buttons = ttk.Frame(layout)
+    buttons = ttk.Frame(footer)
     buttons.pack(fill='x', pady=(4, 0))
-    buttons.columnconfigure(1, weight=1, minsize=24)
-    presets = ttk.Frame(buttons)
-    presets.grid(row=0, column=0, sticky='w')
-    actions = ttk.Frame(buttons)
-    actions.grid(row=0, column=2, sticky='e')
-
-    for frame, entries in (
-        (presets, (
-            ('载入默认模板', reload, '用程序自带的 TOML 模板填充两路参数。'),
-            ('导入参数', import_preset, '从选定的 TOML 文件恢复两路表单设置。'),
-            ('保存参数', save_preset, '选择位置和文件名，将当前两路设置保存为 TOML。'),
-        )),
-        (actions, (
-            ('预览点数', lambda: submit(False), '计算每轮扫描的点数及触发次数。'),
-            ('取消', dialog.destroy, '关闭本窗口，放弃本次尚未下发的表单修改。'),
-            ('下发参数', lambda: submit(True), '检查当前设置，并将勾选通道的参数写入仪器。'),
-        )),
-    ):
-        for index, (text, command, hint) in enumerate(entries):
-            button = ttk.Button(frame, text=text, command=command)
-            button.pack(side='left', padx=(8 if index else 0, 0))
-            Tooltip(button, hint)
+    template_actions = ttk.Frame(buttons)
+    apply_actions = ttk.Frame(buttons)
+    buttons.columnconfigure(0, weight=1)
+    template_actions.grid(row=0, column=0, sticky='w')
+    apply_actions.grid(row=0, column=1, sticky='e', padx=(24, 0))
+    presets = ttk.Menubutton(template_actions, text='参数模板', takefocus=True)
+    preset_menu = tk.Menu(presets, tearoff=False)
+    for text, command in (('导入 TOML…', import_preset), ('保存为 TOML…', save_preset), ('载入默认模板', reload)):
+        preset_menu.add_command(label=text, command=command)
+    presets.configure(menu=preset_menu)
+    Tooltip(presets, '导入或保存两路 TOML 参数，也可载入程序自带的默认模板。')
+    preview = ttk.Button(template_actions, text='预览点数', command=lambda: submit(False))
+    Tooltip(preview, '计算每轮扫描的点数及触发次数。')
+    cancel = ttk.Button(apply_actions, text='取消', command=dialog.destroy)
+    apply = ttk.Button(apply_actions, text='下发参数', command=lambda: submit(True), style='Console.Blue.TButton')
+    align_buttons((presets, preview), (cancel, apply))
+    Tooltip(apply, '检查设置，并将勾选通道的参数写入仪器。')
+    dialog.bind('<Escape>', lambda event: dialog.destroy())
 
     load(starting)
+    dialog.update_idletasks()
+    wide_footer = template_actions.winfo_reqwidth() + apply_actions.winfo_reqwidth() + 24
+
+    def align_footer(event):
+        stacked = event.width < wide_footer
+        template_actions.grid_configure(sticky='e' if stacked else 'w')
+        apply_actions.grid_configure(row=int(stacked), column=int(not stacked),
+                                     padx=0 if stacked else (24, 0), pady=(8, 0) if stacked else 0)
+
+    buttons.bind('<Configure>', align_footer)
+    dialog.minsize(template_actions.winfo_reqwidth() + 24, 340)
     center_dialog(dialog, parent)
     dialog.deiconify()
     dialog.grab_set()
