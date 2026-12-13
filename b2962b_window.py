@@ -40,8 +40,9 @@ def _place(window, x, y, width, height, area):
 
 def show_main_window(window):
     window.update_idletasks()
-    x, y = window.winfo_pointerxy()
-    _size_window(window, x, y)
+    # Windows places the primary display's origin at (0, 0).
+    left, top, right, bottom = _work_area(window, 0, 0)
+    _size_window(window, (left + right) // 2, (top + bottom) // 2)
     window.attributes('-topmost', True)
     window.deiconify()
     window.lift()

@@ -12,7 +12,7 @@ from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / 'dist'
-ASSET = DIST / 'B2962B_Console_Windows_x64.zip'
+
 
 
 def add_licenses(archive):
@@ -43,20 +43,32 @@ def add_licenses(archive):
             archive.write(package.locate_file(entry), f'third-party-licenses/{name}/{entry.as_posix()}')
 
 
-def main():
+def package(name):
+    folder = DIST / 'release' / name
+    asset = DIST / f'{name}_Windows_x64.zip'
+    exe = folder / f'{name}.exe'
+    runtime = folder / '_internal'
+    if not exe.is_file() or not runtime.is_dir():
+        raise FileNotFoundError(folder)
     temp = NamedTemporaryFile(dir=DIST, suffix='.zip', delete=False)
     pending = Path(temp.name)
     try:
         with temp, ZipFile(temp, 'w', compression=ZIP_DEFLATED) as archive:
-            archive.write(DIST / 'B2962B_Console.exe', 'B2962B_Console.exe')
-            archive.write(ROOT / 'b2962b_scan.example.toml', 'b2962b_scan.toml')
+            archive.write(exe, exe.name)
+            for path in sorted(runtime.rglob('*')):
+                if path.is_file():
+                    archive.write(path, path.relative_to(folder))
+            if name == 'B2962B_Console':
+                archive.write(ROOT / 'b2962b_scan.example.toml', 'b2962b_scan.toml')
+            archive.write(ROOT / 'CHANGELOG.md', 'CHANGELOG.md')
             archive.write(ROOT / 'README.md', 'README.md')
             add_licenses(archive)
-        pending.replace(ASSET)
+        pending.replace(asset)
     finally:
         pending.unlink(missing_ok=True)
-    print(f'Created {ASSET}')
+    print(f'Created {asset}')
 
 
 if __name__ == '__main__':
-    main()
+    package('B2962B_Console')
+    package('B2962B_Simulator')

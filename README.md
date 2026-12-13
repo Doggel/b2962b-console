@@ -6,11 +6,13 @@
 
 **[下载 Windows x64 便携包](https://github.com/Doggel/b2962b-console/releases/latest/download/B2962B_Console_Windows_x64.zip)** · [查看所有版本](https://github.com/Doggel/b2962b-console/releases) · [更新日志](CHANGELOG.md)
 
-Release 的 **Assets** 中提供 `B2962B_Console_Windows_x64.zip`，包含 EXE、通用配置和第三方许可声明。
+**[下载离线模拟器](https://github.com/Doggel/b2962b-console/releases/latest/download/B2962B_Simulator_Windows_x64.zip)**，无需连接仪器。模拟数据仅用于验证操作流程。
+
+从 v2.0.0 起，两个 ZIP 都采用快速启动的文件夹结构。请分别完整解压，移动时复制整个目录，保留 `_internal`。启动时窗口固定在主显示器工作区中央。
 
 ## 使用方法
 
-1. **下载并解压**。把 `B2962B_Console.exe` 和 `b2962b_scan.toml` 放在同一可写目录。EXE 可以直接启动，无需另装 Python。
+1. **下载并解压**。把控制台 ZIP 完整解压到可写目录，双击 `B2962B_Console.exe`。EXE 可以直接启动，无需另装 Python。
 2. **连接仪器**。安装 64 位 Keysight IO Libraries Suite，用 USB 连接 B2962B，并在 Connection Expert 中确认仪器可见。配置中的 `address = ""` 会自动查找一台 B2962B。连接多台时，请填写目标仪器的完整 VISA 地址。 [Keysight 驱动下载](https://www.keysight.com/zz/en/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html)
 3. **设置参数**。点击「扫描参数」，在 CH1 和 CH2 标签页设置源模式、扫描方式和限值。需要调整触发方式、延时和次数时，点击「展开高级触发与定时」。线性扫描优先填步长，对数扫描填点数。勾选需要下发的通道，可以先点「预览点数」，再点「下发参数」。「参数模板」菜单提供 TOML 的导入、保存和默认模板。导入后仍需确认并下发。
 4. **设置本轮自动操作**。按需勾选「扫描完成后关闭两路输出」。若要自动保存数据，请选好保存文件夹并勾选「扫描完成后自动导出」。软件会在启动时记录这些设置和所选通道。
@@ -32,6 +34,8 @@ Release 的 **Assets** 中提供 `B2962B_Console_Windows_x64.zip`，包含 EXE�
 - EXE 未做数字签名。若环境拦截未签名应用，可以从源码运行，或按所在机构的做法使用经签名的版本。报告问题时请避免上传带有仪器序列号、VISA 地址或未公开实验数据的文件。
 
 ## 源码运行、更新和发布
+
+可用独立的模拟器验证控制台界面和流程，无需连接仪器或安装 VISA。在已安装项目依赖的环境中运行 `pythonw b2962b_demo.pyw`，或用 `.\build.ps1 -Simulator` 生成 `dist/simulator/B2962B_Simulator.exe`。默认模板模拟 CH1 固定偏置和 CH2 电压扫描，每路 41 点。模拟数据单独保存。如果选择 BUS、INT 或 EXT，可从「仪器 → 发送模拟触发信号」放行本轮采集。模拟器的时间、读数和触发行为用于界面演练。
 
 在 Windows PowerShell 中，用包含 Tkinter 的 64 位 Python 3.11 或更高版本创建虚拟环境。在仓库目录执行：
 
@@ -62,7 +66,7 @@ git push origin v1.2.1
 
 也可以在 GitHub 打开 **Actions → Publish Windows release → Run workflow**，选择 `main` 并填写一个尚未使用的版本号。
 
-也可在本机生成相同结构的便携包。下面的命令把 ZIP 输出到 `dist\B2962B_Console_Windows_x64.zip`。打包使用通用模板，更新已安装的软件时可以保留原有的 `b2962b_scan.toml`。
+也可在本机生成相同结构的便携包。下面的命令将控制台与模拟器两个 ZIP 输出到 `dist` 目录。打包使用通用模板，更新已安装的软件时可以保留原有的 `b2962b_scan.toml`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt

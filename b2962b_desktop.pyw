@@ -1,25 +1,15 @@
 """Start the B2962B console in Windows without a terminal window."""
 
 import sys
-from tkinter import Tk, messagebox, ttk
+from tkinter import messagebox
+
+from b2962b_desktop_check import check_ui
 
 
 def main():
     from b2962b_output_control import run_window
 
     run_window()
-
-
-def check_ui():
-    """Verify that the packaged application can initialize Tcl, Tk and ttk."""
-    root = Tk()
-    try:
-        root.withdraw()
-        ttk.Style(root).theme_use('clam')
-        ttk.Combobox(root, values=('CH1', 'CH2'), state='readonly').pack()
-        root.update_idletasks()
-    finally:
-        root.destroy()
 
 
 if __name__ == '__main__':

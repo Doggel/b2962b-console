@@ -1,20 +1,74 @@
 """Native desktop layout for the B2962B control console."""
 
 import tkinter as tk
+from PIL import Image, ImageDraw, ImageTk
 from tkinter import font, messagebox, ttk
 
 from b2962b_scan_form import scan_checkbox_style
 from b2962b_window import ScrollableFrame, Tooltip, align_buttons
 
 
-BG = '#EEF3F8'
+BG = '#F3F5F9'
 SURFACE = '#FFFFFF'
-INK = '#17273B'
-MUTED = '#506176'
-BORDER = '#D7E0EA'
-NAVY = '#112A44'
-PRIMARY = '#14589B'
+INK = '#192333'
+MUTED = '#526176'
+BORDER = '#DFE5ED'
+PRIMARY = '#065FCC'
+SUCCESS = '#087353'
+DANGER = '#B12632'
 FONT = 'Microsoft YaHei UI'
+
+
+def _button_styles(root, style):
+    # Stretch only the center of each background. Native ttk still handles
+    # keyboard focus, state changes, sizing, shortcuts and accessibility.
+    if not hasattr(root, "console_images"):
+        root.console_images = {}
+    radius = max(5, round(root.winfo_fpixels('5p')))
+    # Tk tiles the center of a nine-slice image, issuing a draw per tile
+    # on Windows. Keep the center larger than a typical button at this DPI.
+    width, height = 32 * radius, 9 * radius
+
+    def tile(color):
+        if color not in root.console_images:
+            image = Image.new('RGBA', (width * 4, height * 4))
+            ImageDraw.Draw(image).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius * 4, fill=color)
+            root.console_images[color] = ImageTk.PhotoImage(
+                image.resize((width, height), Image.Resampling.LANCZOS), master=root)
+        return root.console_images[color]
+
+    for role, fg, normal, hover, pressed in (
+        ('Blue', SURFACE, PRIMARY, '#0454B6', '#003E90'),
+        ('Soft', '#124F9E', '#E6F0FF', '#D6E7FF', '#C4DBFA'),
+        ('Stop', DANGER, '#FFEBED', '#FFDDE0', '#FFC9CE'),
+    ):
+        name = f'Console.{role}.TButton'
+        element = f'Console.{role}.surface'
+        if element not in style.element_names():
+            style.element_create(element, 'image', tile(normal), ('disabled', tile('#F0F2F6')),
+                                 ('pressed', tile(pressed)), ('active', tile(hover)),
+                                 border=radius + 1, padding=0, width=1, height=1, sticky='nsew')
+        style.layout(name, [(element, {'sticky': 'nsew', 'children': [
+            ('Button.padding', {'sticky': 'nsew', 'children': [
+                ('Button.focus', {'sticky': 'nsew', 'children': [
+                    ('Button.label', {'sticky': 'nsew'})]})]})]})])
+        style.configure(name, foreground=fg, background=SURFACE, padding=(10, 6),
+                        anchor='center', focusthickness=1, focuscolor=fg, width=-9)
+        style.map(name, foreground=[('disabled', '#606C7E')],
+                  background=[('disabled', SURFACE), ('!disabled', SURFACE)])
+        form = f'Form.{name}'
+        style.map(form, background=[('disabled', BG), ('!disabled', BG)])
+
+
+def _sweep_icon(parent):
+    # A staircase sweep echoes the voltage steps in the scan editor.
+    size = round(parent.winfo_fpixels('28p'))
+    image = Image.new('RGBA', (160, 160))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, 159, 159), 38, fill=PRIMARY)
+    draw.line([(23, 119), (52, 119), (52, 92), (80, 92), (80, 65),
+               (108, 65), (108, 38), (137, 38)], fill=SURFACE, width=10, joint='curve')
+    return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=parent)
 
 
 class ConsoleView:
@@ -39,20 +93,24 @@ class ConsoleView:
         style.configure(checkbox_style, background=SURFACE)
         style.map(checkbox_style, background=[('active', SURFACE), ('!active', SURFACE)])
 
-        root.title('B2962B 控制台')
+        caption = 'B2962B 控制台 · 模拟器' if 'simulate_trigger' in actions else 'B2962B 控制台'
+        root.title(caption)
         root.configure(background=BG)
-        header = ttk.Frame(root, style='Console.Header.TFrame', padding=(18, 9))
+        header = ttk.Frame(root, style='Console.Header.TFrame', padding=(20, 12))
         header.pack(fill='x')
-        header.columnconfigure(0, weight=1)
-        ttk.Label(header, text='B2962B 控制台', style='Console.Title.TLabel').grid(row=0, column=0, sticky='w')
+        self.icon = _sweep_icon(header)
+        ttk.Label(header, image=self.icon, style='Console.Card.TLabel').grid(
+            row=0, column=0, rowspan=2, padx=(0, 12))
+        header.columnconfigure(1, weight=1)
+        ttk.Label(header, text=caption, style='Console.Title.TLabel').grid(row=0, column=1, sticky='w')
         self.refresh = ttk.Button(header, text='刷新状态', command=actions['refresh'],
-                                  style='Outline.Console.Blue.TButton')
-        self.refresh.grid(row=0, column=1, rowspan=2, sticky='e', padx=(18, 0))
+                                  style='Console.Soft.TButton')
+        self.refresh.grid(row=0, column=2, rowspan=2, sticky='e', padx=(18, 0))
         Tooltip(self.refresh, '重新读取仪器连接、扫描进度和两路输出状态。')
         status_row = ttk.Frame(header, style='Console.Header.TFrame')
-        status_row.grid(row=1, column=0, sticky='w', pady=(4, 0))
+        status_row.grid(row=1, column=1, sticky='w', pady=(1, 0))
         self.connection_label = ttk.Label(status_row, textvariable=self.connection, style='Console.HeaderInfo.TLabel')
-        self.connection_label.pack(anchor='w')
+        self.connection_label.grid(row=0, column=0, sticky='w')
         self.instrument_label = ttk.Label(status_row, textvariable=self.instrument_state,
                                           style='Console.HeaderInfo.TLabel', justify='left')
 
@@ -63,8 +121,8 @@ class ConsoleView:
         self.feedback_label.pack(fill='x')
 
         em = font.Font(root=root, family=FONT, size=10).measure('参')
-        scroll = ScrollableFrame(root, width=max(820, 62 * em), height=max(540, 29 * em), background=BG,
-                                 style='Console.TFrame', padding=(15, 10, 15, 2))
+        scroll = ScrollableFrame(root, width=max(850, 62 * em), height=max(548, 34 * em), background=BG,
+                                 style='Console.TFrame', padding=(16, 12, 16, 4))
         scroll.pack(fill='both', expand=True)
         content = scroll.interior
         setup_body = self._section(content, '设置参数')
@@ -75,7 +133,6 @@ class ConsoleView:
         self.reset = self._button(setup_row, '恢复默认参数', actions['reset'])
         Tooltip(self.reset, '确认后复位仪器，恢复 CH1 和 CH2 的仪器初始设置。')
         self.setup = self._button(setup_row, '扫描参数', actions['setup'])
-        align_buttons((self.setup, self.reset))
         Tooltip(self.setup, '打开双通道设置，可编辑扫描参数、导入或保存 TOML。')
 
         output_row = self._section(content, '通道输出')
@@ -86,7 +143,7 @@ class ConsoleView:
             self.channel_rows.append(channel_row)
             ttk.Label(channel_row, text=f'CH{channel}', style='Console.Channel.TLabel').pack(side='left')
             status = ttk.Label(channel_row, text='未确认', style='Console.Unknown.TLabel')
-            status.pack(side='left', padx=(9, 6))
+            status.pack(side='left', padx=(8, 6))
             self.output_labels[channel] = status
             channel_actions = ttk.Frame(channel_row, style='Console.Card.TFrame')
             channel_actions.pack(side='right')
@@ -102,7 +159,6 @@ class ConsoleView:
         self.output_actions = output_actions = ttk.Frame(output_row, style='Console.Card.TFrame')
         self.open_both = self._button(output_actions, '开启两路输出', actions['open_both'])
         self.close_both = self._button(output_actions, '关闭两路输出', actions['close_both'], role='Stop')
-        align_buttons(*self.output_buttons.values(), (self.open_both, self.close_both))
         Tooltip(self.open_both, '一次核对 CH1 和 CH2 的设定值和限值，开启尚未开启的输出。')
         Tooltip(self.close_both, '先结束正在进行的扫描，再关闭 CH1 和 CH2 输出。')
 
@@ -118,7 +174,7 @@ class ConsoleView:
         Tooltip(self.waveform, '打开实时记录窗口，查看并保存 CH1 或 CH2 的电流随时间变化。')
         self.stop = self._button(scan_actions, '终止扫描', actions['stop'], role='Stop')
         Tooltip(self.stop, '结束本轮采集，输出可继续保持开启。')
-        self.start = self._button(scan_actions, '启动扫描', actions['start'])
+        self.start = self._button(scan_actions, '启动扫描', actions['start'], role='Blue')
         align_buttons((self.start, self.stop, self.waveform))
         Tooltip(self.start, '启动所选通道的扫描。设置为外部触发时，仪器会等待相应信号。')
         self.scan_hint_label = ttk.Label(scan_body, textvariable=self.scan_hint,
@@ -128,10 +184,12 @@ class ConsoleView:
         progress_row.pack(fill='x', pady=(9, 0))
         self.progress_label = ttk.Label(progress_row, textvariable=self.progress_text,
                                         style='Console.Card.TLabel', justify='left')
-        self.progress_label.pack(anchor='w')
-        self.progress = ttk.Progressbar(progress_row, mode='determinate', maximum=100,
+        self.progress_label.pack(side='right', padx=(12, 0))
+        track = ttk.Frame(progress_row, height=max(11, em // 2), style='Console.Card.TFrame')
+        track.pack(side='left', fill='x', expand=True)
+        self.progress = ttk.Progressbar(track, mode='determinate', maximum=100,
                                         style='Console.Horizontal.TProgressbar')
-        self.progress.pack(fill='x', pady=(4, 0))
+        self.progress.place(relwidth=1, relheight=1)
 
         export_body = self._section(content, '导出与查看')
         export_row, export_actions = self._paired_row(export_body)
@@ -150,7 +208,8 @@ class ConsoleView:
         self.open_csv = self._button(results_row, '打开 CSV 绘图…', actions['open_csv'])
         Tooltip(self.open_csv, '选择已有的双通道 GFET CSV，生成转移曲线和狄拉克点。')
         self.view_latest = self._button(results_row, '查看本次结果', actions['view_latest'])
-        align_buttons((self.folder_button, self.export), (self.view_latest, self.open_csv))
+        align_buttons(*self.output_buttons.values(), (self.setup, self.reset), (self.open_both, self.close_both),
+                      (self.folder_button, self.export), (self.view_latest, self.open_csv))
         Tooltip(self.view_latest, '读取本轮已导出的双通道 CSV，打开 GFET 图像和数值明细。')
         self._menus(root, targets, actions)
 
@@ -159,25 +218,41 @@ class ConsoleView:
         scroll.canvas.bind('<Configure>', lambda event: self._reflow(event.width), add='+')
         root.update_idletasks()
         self._reflow(scroll.canvas.winfo_reqwidth())
-        root.minsize(max(430, 31 * em), max(340, 16 * em))
+        root.update_idletasks()
+        scroll.canvas.configure(height=content.winfo_reqheight() + 8)
+        root.minsize(max(430, 31 * em, scan_actions.winfo_reqwidth() + 82,
+                         self.channel_rows[0].winfo_reqwidth() + 82, header.winfo_reqwidth()),
+                     max(340, 16 * em))
 
     def _set_wrap(self, event):
         if event.widget is self.feedback_label.winfo_toplevel():
             self._configure_changed(self.feedback_label, wraplength=max(100, event.width - 36))
-            self._configure_changed(self.instrument_label, wraplength=max(100, event.width - 170))
+            self._layout_status(event.width)
+
+    def _layout_status(self, width):
+        if not self.instrument_state.get():
+            self.instrument_label.grid_remove()
+            return
+        available = width - self.refresh.winfo_reqwidth() - self.icon.width() - 80
+        remaining = available - self.connection_label.winfo_reqwidth() - 14
+        stacked = remaining < 150
+        self.instrument_label.grid(row=int(stacked), column=int(not stacked), sticky='w',
+                                   padx=0 if stacked else (14, 0))
+        self._configure_changed(self.instrument_label, wraplength=max(100, available if stacked else remaining))
 
     def _reflow(self, width):
-        for label in (self.parameter_label, self.progress_label, self.scan_hint_label):
-            self._configure_changed(label, wraplength=max(100, width - 54))
+        self._configure_changed(self.progress_label, wraplength=max(120, width - 190))
+        for label in (self.parameter_label, self.scan_hint_label):
+            self._configure_changed(label, wraplength=max(100, width - 64))
         for left, right in self.flex_rows:
-            stacked = width - 54 < left.winfo_reqwidth() + right.winfo_reqwidth() + 12
+            stacked = width - 64 < left.winfo_reqwidth() + right.winfo_reqwidth() + 12
             left.grid(row=0, column=0, columnspan=2 if stacked else 1, sticky='ew')
             right.grid(row=1 if stacked else 0, column=0 if stacked else 1,
                        columnspan=2 if stacked else 1, sticky='e',
                        padx=0 if stacked else (12, 0), pady=(6, 0) if stacked else 0)
         first, second = self.channel_rows
         needed = first.winfo_reqwidth() + second.winfo_reqwidth() + 25
-        stacked = width - 54 < needed
+        stacked = width - 64 < needed
         if self.stacked == stacked:
             return
         self.stacked = stacked
@@ -234,20 +309,17 @@ class ConsoleView:
     def set_output(self, channel, state, controls_busy, idle):
         text, style = {True: ('已开启', 'Console.On.TLabel'), False: ('已关闭', 'Console.Off.TLabel'),
                        None: ('未确认', 'Console.Unknown.TLabel')}[state]
-        self._configure_changed(self.output_labels[channel], text=text, style=style)
+        self._configure_changed(self.output_labels[channel], text='●  ' + text, style=style)
         on, off = self.output_buttons[channel]
         self.set_control(on, not controls_busy and idle and state is False)
         self.set_control(off, not controls_busy and state is not False)
 
     def set_connection(self, text, status, connected=False):
-        self._set_text(self.connection, text)
+        self._set_text(self.connection, '●  ' + text)
         self._configure_changed(self.connection_label,
                                 style='Console.Online.TLabel' if connected else 'Console.HeaderInfo.TLabel')
         self._set_text(self.instrument_state, status)
-        if status and not self.instrument_label.winfo_manager():
-            self.instrument_label.pack(anchor='w')
-        elif not status:
-            self.instrument_label.pack_forget()
+        self._layout_status(self.connection_label.winfo_toplevel().winfo_width())
 
     def set_feedback(self, message, error=False):
         self._set_text(self.feedback, message)
@@ -283,6 +355,9 @@ class ConsoleView:
         instrument.add_separator()
         add(instrument, self.setup, '扫描参数')
         add(instrument, self.reset, '恢复默认参数')
+        if 'simulate_trigger' in actions:
+            instrument.add_separator()
+            instrument.add_command(label='发送模拟触发信号', command=actions['simulate_trigger'])
         for channel, (on, off) in self.output_buttons.items():
             add(outputs, on, f'开启 CH{channel} 输出')
             add(outputs, off, f'关闭 CH{channel} 输出')
@@ -308,7 +383,7 @@ class ConsoleView:
 
     @staticmethod
     def _section(parent, title):
-        section = ttk.Frame(parent, style='Console.Card.TFrame', padding=(12, 8))
+        section = ttk.Frame(parent, style='Console.Card.TFrame', padding=(16, 10))
         section.pack(fill='x', pady=(0, 8))
         ttk.Label(section, text=title, style='Console.Section.TLabel').pack(anchor='w', pady=(0, 8))
         body = ttk.Frame(section, style='Console.Card.TFrame')
@@ -316,7 +391,7 @@ class ConsoleView:
         return body
 
     @staticmethod
-    def _button(parent, text, command, role='Blue'):
+    def _button(parent, text, command, role='Soft'):
         return ttk.Button(parent, text=text, command=command, style=f'Console.{role}.TButton')
 
     @staticmethod
@@ -325,41 +400,39 @@ class ConsoleView:
         style.theme_use('clam')
         style.configure('.', font=(FONT, 10), background=BG, foreground=INK)
         style.configure('Console.TFrame', background=BG)
-        style.configure('Console.Header.TFrame', background=NAVY)
+        style.configure('Console.Header.TFrame', background=SURFACE)
         style.configure('Console.Card.TFrame', background=SURFACE, bordercolor=BORDER, relief='flat')
-        style.configure('Console.Vertical.TSeparator', background=BORDER)
-        style.configure('Console.Status.TFrame', background='#E3EBF5')
-        style.configure('Console.Title.TLabel', background=NAVY, foreground='#FFFFFF', font=(FONT, 16, 'bold'))
-        style.configure('Console.HeaderInfo.TLabel', background=NAVY, foreground='#D6E3F0')
-        style.configure('Console.Online.TLabel', background=NAVY, foreground='#B5EDD5')
+        style.configure('Console.Vertical.TSeparator', background=BORDER, darkcolor=BORDER, lightcolor=BORDER)
+        style.configure('Console.Status.TFrame', background=BG)
+        style.configure('Console.Title.TLabel', background=SURFACE, foreground=INK, font=(FONT, 15, 'bold'))
+        style.configure('Console.HeaderInfo.TLabel', background=SURFACE, foreground=MUTED)
+        style.configure('Console.Online.TLabel', background=SURFACE, foreground=SUCCESS)
         style.configure('Console.Card.TLabel', background=SURFACE, foreground=INK)
         style.configure('Console.Muted.TLabel', background=SURFACE, foreground=MUTED)
-        style.configure('Console.Section.TLabel', background=SURFACE, foreground=INK, font=(FONT, 11, 'bold'))
+        style.configure('Console.Section.TLabel', background=SURFACE, foreground=INK, font=(FONT, 12, 'bold'))
         style.configure('Console.Channel.TLabel', background=SURFACE, foreground=INK, font=(FONT, 10, 'bold'))
-        style.configure('Console.On.TLabel', background=SURFACE, foreground='#16604C')
-        style.configure('Console.Off.TLabel', background=SURFACE, foreground='#3E536A')
+        style.configure('Console.On.TLabel', background=SURFACE, foreground=SUCCESS)
+        style.configure('Console.Off.TLabel', background=SURFACE, foreground=MUTED)
         style.configure('Console.Unknown.TLabel', background=SURFACE, foreground='#744A1F')
-        style.configure('Console.Status.TLabel', background='#E3EBF5', foreground=INK)
-        style.configure('Console.Error.TLabel', background='#E3EBF5', foreground='#932E2E')
-        style.configure('Console.TEntry', padding=(6, 4), fieldbackground=SURFACE, bordercolor=BORDER)
-        style.configure('Console.TCombobox', padding=(6, 4), fieldbackground=SURFACE, bordercolor=BORDER)
-        style.map('Console.TCombobox', fieldbackground=[('readonly', SURFACE), ('disabled', '#EEF2F7')])
-        for prefix, color in (('Console', PRIMARY), ('Console.Complete', '#287E68'),
+        style.configure('Console.Status.TLabel', background=BG, foreground=INK)
+        style.configure('Console.Error.TLabel', background=BG, foreground='#932E2E')
+        for field in ('TEntry', 'TCombobox'):
+            style.configure(field, padding=(6, 4), fieldbackground=SURFACE, background=SURFACE,
+                            bordercolor='#A4B1C3', lightcolor=SURFACE, darkcolor=SURFACE,
+                            arrowcolor=MUTED)
+            style.map(field, fieldbackground=[('disabled', BG), ('readonly', SURFACE)],
+                      bordercolor=[('focus', PRIMARY), ('active', PRIMARY)],
+                      background=[('active', '#E6F0FF'), ('readonly', SURFACE)])
+        style.configure('TLabelframe', bordercolor=BORDER, relief='solid', borderwidth=1)
+        style.configure('TLabelframe.Label', font=(FONT, 10, 'bold'))
+        style.configure('TNotebook', borderwidth=0, tabmargins=0, bordercolor=BORDER, lightcolor=BG, darkcolor=BG)
+        style.configure('TNotebook.Tab', padding=(16, 5), borderwidth=0)
+        style.map('TNotebook.Tab', padding=[('selected', (16, 5)), ('!selected', (16, 5))],
+                  background=[('selected', PRIMARY), ('!selected', '#E4EAF2')],
+                  foreground=[('selected', SURFACE), ('!selected', INK)])
+        style.configure('TMenubutton', background=SURFACE, bordercolor=BORDER, padding=(10, 5))
+        for prefix, color in (('Console', PRIMARY), ('Console.Complete', SUCCESS),
                               ('Console.Incomplete', '#AA6C1E')):
-            style.configure(f'{prefix}.Horizontal.TProgressbar', background=color, troughcolor='#E2EAF4',
-                            bordercolor='#CCD8E6', lightcolor=color, darkcolor=color, thickness=9)
-
-        for role, background, active in (
-            ('Blue', '#426484', '#345370'),
-            ('Stop', '#AC2E32', '#872125'),
-        ):
-            name = f'Console.{role}.TButton'
-            style.configure(name, background=background, foreground='#FFFFFF', padding=(10, 5),
-                            borderwidth=0, focusthickness=0, relief='flat')
-            style.map(name, background=[('disabled', '#ECEFF3'), ('pressed', active),
-                                        ('active', active), ('focus', active)],
-                      foreground=[('disabled', '#626E7B')], relief=[('!pressed', 'flat'), ('pressed', 'flat')])
-        outline = 'Outline.Console.Blue.TButton'
-        style.configure(outline, borderwidth=1, bordercolor='#819BB6', relief='solid')
-        style.map(outline, bordercolor=[('disabled', '#CFD6E0')],
-                  relief=[('!pressed', 'solid'), ('pressed', 'solid')])
+            style.configure(f'{prefix}.Horizontal.TProgressbar', background=color, troughcolor=BORDER,
+                            bordercolor=BORDER, borderwidth=0, lightcolor=color, darkcolor=color, thickness=5)
+        _button_styles(root, style)

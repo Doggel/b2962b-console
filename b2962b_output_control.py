@@ -276,8 +276,8 @@ def scan_progress(totals, counts):
     return labels, percent
 
 
-def observe_scan(scan):
-    with connect() as (instrument, identity):
+def observe_scan(scan, open_instrument=connect):
+    with open_instrument() as (instrument, identity):
         state = read_device(instrument, identity)
         counts = buffer_counts(instrument, scan.totals) if scan and scan.identity == identity else {}
         if scan and scan.capture:
@@ -330,24 +330,24 @@ def reset_defaults(instrument):
     require_idle(instrument)
 
 
-def resolve_folder(value):
+def resolve_folder(value, base=ROOT):
     folder = Path(value.strip().strip('"')).expanduser()
     if not folder.is_absolute():
-        folder = ROOT / folder
+        folder = base / folder
     folder = folder.resolve()
     if not folder.is_dir():
         raise ValueError(f'保存位置不存在，请选择一个已有文件夹：{folder}')
     return folder
 
 
-def preferred_folder():
+def preferred_folder(preference=FOLDER_PREF, base=ROOT):
     try:
-        return resolve_folder(FOLDER_PREF.read_text(encoding='utf-8'))
+        return resolve_folder(preference.read_text(encoding='utf-8'), base)
     except (OSError, ValueError):
-        return ROOT
+        return base
 
 
-def run_window():
+def run_window(*, simulator=None):
     import tkinter as tk
     from tkinter import filedialog, messagebox
     from b2962b_console_view import ConsoleView
@@ -355,6 +355,12 @@ def run_window():
     from b2962b_live_view import WaveformWindow
     from b2962b_scan_form import edit_scan_parameters, read_last_profile
     from b2962b_window import show_main_window
+
+    base = simulator.directory if simulator else ROOT
+    template = base / SCAN_TEMPLATE.name
+    profile_file = base / SCAN_PROFILE.name
+    folder_preference = base / FOLDER_PREF.name
+    open_instrument = simulator.connect if simulator else connect
 
     root = tk.Tk()
     root.withdraw()
@@ -429,7 +435,7 @@ def run_window():
 
         def work():
             try:
-                with connect() as (instrument, identity):
+                with open_instrument() as (instrument, identity):
                     if identity == key[0]:
                         return acquisition_totals(instrument, selected)
             except Exception:
@@ -562,22 +568,22 @@ def run_window():
     def refresh_status():
         waveform_totals.clear()
         scan = tracked_scan
-        run(lambda: observe_scan(scan), lambda result: show_observation(result, '已从仪器刷新状态'),
+        run(lambda: observe_scan(scan, open_instrument), lambda result: show_observation(result, '已从仪器刷新状态'),
             '正在读取仪器状态…')
 
     def poll_status():
         nonlocal poll
         poll = None
         scan = tracked_scan
-        run(lambda: observe_scan(scan),
+        run(lambda: observe_scan(scan, open_instrument),
             lambda result: show_observation(result, '仪器空闲，可点「导出 CSV」。'),
             background=True)
 
     def open_scan_settings():
         nonlocal draft
         try:
-            profile = draft if draft is not None else read_last_profile(SCAN_PROFILE, SCAN_TEMPLATE)
-            selected = edit_scan_parameters(root, profile, SCAN_TEMPLATE)
+            profile = draft if draft is not None else read_last_profile(profile_file, template)
+            selected = edit_scan_parameters(root, profile, template)
         except (OSError, ValueError, KeyError) as error:
             view.set_feedback(f'无法载入扫描参数：{error}', error=True)
             return
@@ -587,7 +593,7 @@ def run_window():
         profile = draft
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 instrument.timeout = 10000
                 configure(instrument, grouped, channels)
                 return read_device(instrument, identity)
@@ -599,7 +605,7 @@ def run_window():
                 f'CH{ch} {plan[3]} 点' for ch, plan in channels.items()))
             message = '参数已下发并读回核对。开启所需输出后，可启动扫描。'
             try:
-                SCAN_PROFILE.write_text(json.dumps(profile, ensure_ascii=False, indent=2, allow_nan=False),
+                profile_file.write_text(json.dumps(profile, ensure_ascii=False, indent=2, allow_nan=False),
                                         encoding='utf-8')
             except (OSError, ValueError):
                 message += '\n未能记住表单参数。'
@@ -617,7 +623,7 @@ def run_window():
             return
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 instrument.timeout = 15000
                 reset_defaults(instrument)
                 return read_device(instrument, identity)
@@ -633,7 +639,7 @@ def run_window():
         cancel_auto_export(channel)
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 set_output(instrument, channel, False)
                 return read_device(instrument, identity)
 
@@ -648,7 +654,7 @@ def run_window():
         was_scanning = scan is not None or (device is not None and device.running)
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 if expected_identity is not None and identity != expected_identity:
                     raise RuntimeError('连接的仪器已变化，请刷新状态并重新核对。')
                 state, problems = stop_scanning(instrument, identity, close_outputs=close_outputs)
@@ -690,7 +696,7 @@ def run_window():
         target = '两路输出' if channels == CHANNELS else f'CH{channels[0]} 输出'
 
         def read_confirmation():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 require_scan_idle(instrument)
                 return identity, {channel: read_source(instrument, channel) for channel in channels}
 
@@ -704,7 +710,7 @@ def run_window():
                 return
 
             def work():
-                with connect() as (instrument, identity):
+                with open_instrument() as (instrument, identity):
                     if identity != expected_identity:
                         raise RuntimeError('连接的仪器已变化，请重新核对。')
                     if channels == CHANNELS:
@@ -726,7 +732,7 @@ def run_window():
         expected_identity = device.identity
         close_outputs = view.auto_close_outputs.get()
         try:
-            destination = resolve_folder(view.destination.get()) if live or view.auto_export.get() else None
+            destination = resolve_folder(view.destination.get(), base) if live or view.auto_export.get() else None
             folder = destination if view.auto_export.get() else None
         except (OSError, ValueError) as error:
             view.set_feedback(str(error), error=True)
@@ -735,7 +741,7 @@ def run_window():
             return
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 if identity != expected_identity:
                     raise RuntimeError('连接的仪器已变化，请刷新状态并重新核对。')
                 totals = acquisition_totals(instrument, selected)
@@ -762,12 +768,12 @@ def run_window():
     def export_scan():
         selected = TARGETS[view.target.get()]
         try:
-            folder = resolve_folder(view.destination.get())
+            folder = resolve_folder(view.destination.get(), base)
         except (OSError, ValueError) as error:
             view.set_feedback(str(error), error=True)
             return
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 instrument.timeout = 15000
                 path = export_completed(instrument, selected, folder)
                 return read_device(instrument, identity), path
@@ -784,7 +790,7 @@ def run_window():
         latest_export = path
         message = f'{label}：{path}'
         try:
-            FOLDER_PREF.write_text(str(folder), encoding='utf-8')
+            folder_preference.write_text(str(folder), encoding='utf-8')
         except OSError:
             message += '\n下次启动时可能需要重新选择保存位置。'
         return message
@@ -799,7 +805,7 @@ def run_window():
             return
 
         def work():
-            with connect() as (instrument, identity):
+            with open_instrument() as (instrument, identity):
                 if identity != scan.identity:
                     raise RuntimeError('连接的仪器已变化，无法执行本轮扫描的自动操作。')
                 require_scan_idle(instrument)
@@ -835,9 +841,9 @@ def run_window():
 
     def choose_folder():
         try:
-            initial = resolve_folder(view.destination.get())
+            initial = resolve_folder(view.destination.get(), base)
         except (OSError, ValueError):
-            initial = ROOT
+            initial = base
         folder = filedialog.askdirectory(parent=root, initialdir=str(initial), title='选择 CSV 保存文件夹')
         if folder:
             view.destination.set(folder)
@@ -867,9 +873,9 @@ def run_window():
 
     def choose_csv():
         try:
-            initial = resolve_folder(view.destination.get())
+            initial = resolve_folder(view.destination.get(), base)
         except (OSError, ValueError):
-            initial = preferred_folder()
+            initial = preferred_folder(folder_preference, base)
         path = filedialog.askopenfilename(parent=root, initialdir=str(initial), title='打开 GFET 扫描 CSV',
                                           filetypes=[('CSV 数据', '*.csv')])
         if path:
@@ -881,7 +887,15 @@ def run_window():
         elif not busy:
             root.destroy()
 
-    view = ConsoleView(root, TARGETS, preferred_folder(), {
+    def send_simulated_trigger():
+        def done(sent):
+            view.set_feedback('已发送模拟触发信号。' if sent else '当前没有等待外部信号的模拟扫描。')
+            show_states()
+            schedule_poll()
+
+        run(simulator.send_trigger, done)
+
+    view = ConsoleView(root, TARGETS, preferred_folder(folder_preference, base), {
         'refresh': refresh_status, 'setup': open_scan_settings, 'reset': request_reset,
         'on': lambda channel: request_on((channel,)), 'off': request_off,
         'open_both': lambda: request_on(CHANNELS),
@@ -889,6 +903,7 @@ def run_window():
         'target_changed': lambda event: show_states(), 'start': start_scan, 'export': export_scan,
         'folder': choose_folder, 'open_csv': choose_csv, 'view_latest': view_latest,
         'waveform': open_waveform, 'exit': close_window,
+        **({'simulate_trigger': send_simulated_trigger} if simulator else {}),
     })
     view.destination.trace_add('write', lambda *_: show_states() if waveform is not None else None)
 
