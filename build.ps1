@@ -8,12 +8,8 @@ $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if ($Portable) {
-        foreach ($name in 'Console', 'Simulator') {
-            $flags = @('--onedir')
-            if ($name -eq 'Simulator') { $flags += '--simulator' }
-            & $Python -m PyInstaller --noconfirm --distpath dist/release --workpath "build/release-$name" B2962B_Console.spec -- @flags
-            if ($LASTEXITCODE -ne 0) { throw "$name build failed" }
-        }
+        & $Python -m PyInstaller --noconfirm --distpath dist/release --workpath build/release-Console B2962B_Console.spec -- --onedir
+        if ($LASTEXITCODE -ne 0) { throw "Console build failed" }
         & $Python package_release.py
         if ($LASTEXITCODE -ne 0) { throw "Packaging failed with exit code $LASTEXITCODE" }
         return

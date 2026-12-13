@@ -71,4 +71,3 @@ def package(name):
 
 if __name__ == '__main__':
     package('B2962B_Console')
-    package('B2962B_Simulator')

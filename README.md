@@ -6,9 +6,7 @@
 
 **[下载 Windows x64 便携包](https://github.com/Doggel/b2962b-console/releases/latest/download/B2962B_Console_Windows_x64.zip)** · [查看所有版本](https://github.com/Doggel/b2962b-console/releases) · [更新日志](CHANGELOG.md)
 
-**[下载离线模拟器](https://github.com/Doggel/b2962b-console/releases/latest/download/B2962B_Simulator_Windows_x64.zip)**，无需连接仪器。模拟数据仅用于验证操作流程。
-
-从 v2.0.0 起，两个 ZIP 都采用快速启动的文件夹结构。请分别完整解压，移动时复制整个目录，保留 `_internal`。启动时窗口固定在主显示器工作区中央。
+从 v2.0.0 起，控制台采用快速启动的文件夹结构。请完整解压，移动时复制整个目录，保留 `_internal`。启动时窗口固定在主显示器工作区中央。
 
 ## 使用方法
 
@@ -66,7 +64,7 @@ git push origin v1.2.1
 
 也可以在 GitHub 打开 **Actions → Publish Windows release → Run workflow**，选择 `main` 并填写一个尚未使用的版本号。
 
-也可在本机生成相同结构的便携包。下面的命令将控制台与模拟器两个 ZIP 输出到 `dist` 目录。打包使用通用模板，更新已安装的软件时可以保留原有的 `b2962b_scan.toml`。
+也可在本机生成相同结构的便携包。下面的命令将控制台 ZIP 输出到 `dist` 目录。打包使用通用模板，更新已安装的软件时可以保留原有的 `b2962b_scan.toml`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
