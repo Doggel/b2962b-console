@@ -3,6 +3,8 @@
 import tkinter as tk
 from tkinter import font, messagebox, ttk
 
+from b2962b_axes import SCALES, TimeWindow, time_tick, unit_picker
+from b2962b_image import ImageMenu, canvas_png
 from b2962b_window import align_buttons, center_dialog
 
 
@@ -24,9 +26,21 @@ class WaveformWindow:
 
         toolbar = ttk.Frame(panel, style='Console.Card.TFrame')
         toolbar.pack(fill='x', pady=(0, 8))
-        self.start = ttk.Button(toolbar, text='启动实时记录', command=start, style='Console.Blue.TButton')
+        def begin():
+            self.span.commit()
+            start()
+
+        self.start = ttk.Button(toolbar, text='启动实时记录', command=begin, style='Console.Blue.TButton')
         self.stop = ttk.Button(toolbar, text='终止扫描', command=stop, style='Console.Stop.TButton')
         align_buttons((self.start, self.stop))
+        axes = ttk.Frame(panel, style='Console.Card.TFrame')
+        axes.pack(fill='x', pady=(0, 8))
+        ttk.Label(axes, text='电流单位', style='Console.Card.TLabel').pack(side='left')
+        self.unit = unit_picker(axes, 'Current', 'mA', self.draw)
+        self.unit.pack(side='left', padx=(6, 18))
+        ttk.Label(axes, text='时窗 (s)', style='Console.Card.TLabel').pack(side='left')
+        self.span = TimeWindow(axes, None, self.draw)
+        self.span.pack(side='left', padx=6)
         self.status = ttk.Label(panel, text='等待启动', style='Console.Section.TLabel', justify='left')
         self.status.pack(fill='x')
         self.plan = ttk.Label(panel, style='Console.Card.TLabel', justify='left')
@@ -51,6 +65,9 @@ class WaveformWindow:
         self.canvas = tk.Canvas(panel, width=720, height=300, bg='#FFFFFF', highlightthickness=1,
                                 highlightbackground='#D7E0EA')
         self.canvas.pack(fill='both', expand=True)
+        self.image_menu = ImageMenu(self.canvas,
+                                    lambda e: [('图片', canvas_png(self.canvas))] if any(self.samples.values()) else [],
+                                    lambda: '.', 'Live_I_t')
         self.canvas.bind('<Configure>', lambda event: self.draw())
         panel.bind('<Configure>', self._wrap, add='+')
         self.canvas.bind('<Map>', lambda event: self.draw(), add='+')
@@ -117,15 +134,18 @@ class WaveformWindow:
             self.status.configure(text=f'{stage}  ·  {points}')
             details = str(capture.path) if capture.error is None else f'{capture.error}\n{capture.path}'
             self.folder.configure(text=details)
-            for ch, label in self.legend.items():
-                rows = self.samples.get(ch, ())
-                reading = rows[-1][1] if rows else None
-                value = f'{reading:.6g} mA' if reading is not None else ('读数无效' if rows else '— mA')
-                self._label(label, f'CH{ch}  {value}')
+
         self.draw()
 
     def draw(self):
         canvas = self.canvas
+        unit = self.unit.get()
+        factor = SCALES['Current'][unit]
+        for ch, label in self.legend.items():
+            rows = self.samples.get(ch, ())
+            reading = rows[-1][1] if rows else None
+            value = f'{reading * factor:.6g} {unit}' if reading is not None else ('读数无效' if rows else f'— {unit}')
+            self._label(label, f'CH{ch}  {value}')
         if not canvas.winfo_viewable():
             return
         width, height = canvas.winfo_width(), canvas.winfo_height()
@@ -136,7 +156,7 @@ class WaveformWindow:
         if right <= left or bottom <= top:
             return
         canvas.delete('all')
-        canvas.create_text(left, top // 2, text='电流 (mA)', anchor='w', fill='#17273B', **text_options)
+        canvas.create_text(left, top // 2, text=f'电流 ({unit})', anchor='w', fill='#17273B', **text_options)
         canvas.create_text((left + right) / 2, height - line_height // 2 - 5,
                            text='各通道自首个采样点起的时间 (s)', fill='#506176', **text_options)
         if not any(self.samples.values()):
@@ -144,11 +164,16 @@ class WaveformWindow:
             return
 
         samples = self.samples
-        valid = [value for rows in samples.values() for _, value in rows if value is not None]
         times = [time for rows in samples.values() for time, _ in rows]
         x0, x1 = min(times), max(times)
-        if x1 == x0:
-            x1 = x0 + 1
+        span = self.span.seconds
+        if span is None:
+            span = x1 - x0 or 1.
+        else:
+            x0 = max(0., x1 - span)
+            samples = {ch: [(t, value) for t, value in rows if t >= x0]
+                       for ch, rows in samples.items()}
+        valid = [value for rows in samples.values() for _, value in rows if value is not None]
         y0, y1 = (min(valid), max(valid)) if valid else (0, 1)
         margin = (y1 - y0) * 0.08 if y1 > y0 else max(abs(y0) * 0.02, 1e-9)
         y0, y1 = y0 - margin, y1 + margin
@@ -159,9 +184,9 @@ class WaveformWindow:
             y = bottom - (bottom - top) * i / divisions
             canvas.create_line(left, y, right, y, fill='#E1E8F0')
             canvas.create_line(x, top, x, bottom, fill='#EDF2F6')
-            canvas.create_text(left - 8, y, text=f'{y0 + (y1 - y0) * i / divisions:.4g}',
+            canvas.create_text(left - 8, y, text=f'{(y0 + (y1 - y0) * i / divisions) * factor:.4g}',
                                anchor='e', fill='#506176', **text_options)
-            canvas.create_text(x, bottom + 7, text=f'{x0 + (x1 - x0) * i / divisions:.5g}',
+            canvas.create_text(x, bottom + 7, text=time_tick(x0 + span * (i / divisions), span, divisions),
                                anchor='n', fill='#506176', **text_options)
         for ch, rows in samples.items():
             color = self.COLORS[ch]
@@ -171,7 +196,7 @@ class WaveformWindow:
                     if segments[-1]:
                         segments.append([])
                     continue
-                x = left + (time - x0) * (right - left) / (x1 - x0)
+                x = left + ((time - x0) / span) * (right - left)
                 y = bottom - (value - y0) * (bottom - top) / (y1 - y0)
                 segments[-1].extend((x, y))
             for segment in segments:

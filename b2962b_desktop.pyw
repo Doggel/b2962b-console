@@ -9,7 +9,12 @@ from b2962b_desktop_check import check_ui
 def main():
     from b2962b_output_control import run_window
 
-    run_window()
+    if sys.argv[1:] == ['--scope']:
+        from b2962b_output_control import ROOT, connect, preferred_folder
+        from b2962b_scope.panel import standalone
+        standalone(connect, preferred_folder(base=ROOT))
+    else:
+        run_window()
 
 
 if __name__ == '__main__':

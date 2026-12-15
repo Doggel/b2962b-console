@@ -14,7 +14,6 @@ from time import monotonic, sleep
 import tomllib
 
 from b2962b_configure import BUSY_OPERATIONS, IDLE_ACTIONS, configure, require_idle, require_no_error
-from b2962b_live import LiveCapture
 from visa_read_iv import CHANNELS, export_iv
 
 
@@ -28,12 +27,44 @@ SCAN_PROFILE = ROOT / '.b2962b_scan_form.json'
 
 
 @contextmanager
-def connect():
+def instrument_guard():
+    """Reserve VISA across console and scope instances in this Windows session."""
+    if sys.platform != 'win32':
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = api.CreateMutexW
+    create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    create.restype = wintypes.HANDLE
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ctypes.set_last_error(0)
+    handle = create(None, False, r'Local\Doggel.B2962B.Console.Session')
+    already_open = ctypes.get_last_error() == 183
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if already_open:
+            raise RuntimeError('其他控制台或实时波形正在使用仪器，请先退出实时波形或等待操作完成。')
+        yield
+    finally:
+        api.CloseHandle(handle)
+
+
+@contextmanager
+def connect(template=SCAN_TEMPLATE):
+    with instrument_guard(), _open_visa(template) as connected:
+        yield connected
+
+
+@contextmanager
+def _open_visa(template):
     if not FROZEN and LOCAL_PACKAGES not in sys.path:
         sys.path.insert(0, LOCAL_PACKAGES)
     import pyvisa
 
-    config = tomllib.loads(SCAN_TEMPLATE.read_text(encoding='utf-8-sig'))
+    config = tomllib.loads(template.read_text(encoding='utf-8-sig'))
     address = config.get('address', '').strip()
     with closing(pyvisa.ResourceManager()) as manager:
         if not address:
@@ -237,8 +268,6 @@ class ScanRun:
     totals: dict[int, int | None]
     folder: Path | None
     close_outputs: bool = False
-    capture: LiveCapture | None = None
-    cancelled: bool = False
 
 
 def acquisition_totals(instrument, channels):
@@ -280,14 +309,6 @@ def observe_scan(scan, open_instrument=connect):
     with open_instrument() as (instrument, identity):
         state = read_device(instrument, identity)
         counts = buffer_counts(instrument, scan.totals) if scan and scan.identity == identity else {}
-        if scan and scan.capture:
-            capture = scan.capture
-            if scan.identity == identity:
-                complete = not scan.cancelled and counts == scan.totals
-                capture.read(instrument, drain=not state.running, completed=not state.running and complete)
-            else:
-                capture.error = '连接的仪器已变化，本轮实时记录已结束。'
-                capture.finished = True
         return state, counts
 
 
@@ -352,7 +373,6 @@ def run_window(*, simulator=None):
     from tkinter import filedialog, messagebox
     from b2962b_console_view import ConsoleView
     from b2962b_gfet_view import GFETResultWindow
-    from b2962b_live_view import WaveformWindow
     from b2962b_scan_form import edit_scan_parameters, read_last_profile
     from b2962b_window import show_main_window
 
@@ -373,14 +393,9 @@ def run_window(*, simulator=None):
     tracked_scan = None
     latest_export = None
     plot_windows = {}
-    waveform = None
-    live_starting = False
-    waveform_totals = {}
-    waveform_preview = None
     draft = None
 
     def show_states():
-        nonlocal waveform_preview
         controls_busy = busy and (not polling or queued is not None)
         scanning = tracked_scan is not None or (device is not None and device.running)
         idle = device is not None and not scanning
@@ -401,13 +416,6 @@ def run_window(*, simulator=None):
         view._set_text(view.scan_hint, hint)
         view.set_control(view.start, can_start)
         view.set_control(view.stop, not controls_busy and scanning)
-        if waveform is not None:
-            waveform.set_controls(can_start, not controls_busy and tracked_scan is not None
-                                  and tracked_scan.capture is not None)
-            key = (device.identity, selected) if device is not None else None
-            waveform.preview(view.target.get(), waveform_totals.get(key), view.destination.get(), hint)
-            if idle and key not in waveform_totals and waveform_preview is None:
-                waveform_preview = root.after_idle(preview_waveform)
         view.set_control(view.export, not controls_busy and idle)
         view.set_control(view.view_latest, latest_export is not None and not scanning and not controls_busy)
         both_off = all(outputs.get(channel) is False for channel in CHANNELS)
@@ -422,36 +430,10 @@ def run_window(*, simulator=None):
         for channel in CHANNELS:
             view.set_output(channel, outputs.get(channel), controls_busy, idle)
 
-    def preview_waveform():
-        nonlocal waveform_preview
-        waveform_preview = None
-        if (busy or device is None or device.running or tracked_scan is not None
-                or not waveform.window.winfo_viewable()):
-            return
-        selected = TARGETS[view.target.get()]
-        key = device.identity, selected
-        if key in waveform_totals:
-            return
-
-        def work():
-            try:
-                with open_instrument() as (instrument, identity):
-                    if identity == key[0]:
-                        return acquisition_totals(instrument, selected)
-            except Exception:
-                pass
-            return None
-
-        def done(totals):
-            waveform_totals[key] = totals
-            show_states()
-
-        run(work, done, background=True)
-
     def schedule_poll():
         nonlocal poll
         if poll is None and (tracked_scan is not None or (device is not None and device.running)):
-            interval = 250 if tracked_scan and tracked_scan.capture else 900
+            interval = 900
             poll = root.after(interval, poll_status)
 
     def show_result(result, message, *, error=False):
@@ -474,7 +456,7 @@ def run_window(*, simulator=None):
         schedule_poll()
 
     def finish(callback, background):
-        nonlocal busy, polling, queued, device, live_starting
+        nonlocal busy, polling, queued, device
         try:
             result, error = results.get_nowait()
         except Empty:
@@ -491,9 +473,6 @@ def run_window(*, simulator=None):
                 view.set_feedback('暂时无法读取扫描状态，正在重试。', error=True)
             else:
                 device = None
-                if live_starting:
-                    waveform.start_failed(error)
-                    live_starting = False
                 view.set_connection('仪器状态未确认', '请刷新状态')
                 view.set_feedback(f'操作未确认：{error}', error=True)
                 show_states()
@@ -536,8 +515,6 @@ def run_window(*, simulator=None):
             show_result(state, '扫描进行中或等待触发…' if state.running else idle_message)
             return
         scan = tracked_scan
-        if scan.capture:
-            waveform.update(scan.capture)
         if state.identity != scan.identity:
             tracked_scan = None
             view.set_progress('本轮扫描的仪器连接已变化', outcome='incomplete')
@@ -552,10 +529,7 @@ def run_window(*, simulator=None):
 
         tracked_scan = None
         complete = all(total is not None and counts.get(ch) == total for ch, total in scan.totals.items())
-        if scan.cancelled:
-            summary = '扫描已终止'
-            complete = False
-        elif complete:
+        if complete:
             summary = '扫描完成'
         elif any(total is not None and ch in counts and counts[ch] < total for ch, total in scan.totals.items()):
             summary = '扫描结束，点数不足'
@@ -566,7 +540,6 @@ def run_window(*, simulator=None):
         finish_scan_actions(state, scan, summary, complete)
 
     def refresh_status():
-        waveform_totals.clear()
         scan = tracked_scan
         run(lambda: observe_scan(scan, open_instrument), lambda result: show_observation(result, '已从仪器刷新状态'),
             '正在读取仪器状态…')
@@ -599,7 +572,6 @@ def run_window(*, simulator=None):
                 return read_device(instrument, identity)
 
         def done(result):
-            waveform_totals.clear()
             view.target.set(' + '.join(f'CH{ch}' for ch in channels))
             view.parameter_summary.set('已下发  ·  ' + '  /  '.join(
                 f'CH{ch} {plan[3]} 点' for ch, plan in channels.items()))
@@ -629,7 +601,6 @@ def run_window(*, simulator=None):
                 return read_device(instrument, identity)
 
         def done(result):
-            waveform_totals.clear()
             view.parameter_summary.set('仪器已恢复默认参数')
             show_result(result, '仪器已恢复初始设置。可重新下发自定义扫描参数。')
 
@@ -649,7 +620,7 @@ def run_window(*, simulator=None):
     def request_stop(*, close_outputs=False):
         nonlocal tracked_scan
         scan = tracked_scan
-        tracked_scan = replace(scan, folder=None, close_outputs=False, cancelled=True) if scan and scan.capture else None
+        tracked_scan = None
         expected_identity = scan.identity if scan else (device.identity if device else None)
         was_scanning = scan is not None or (device is not None and device.running)
 
@@ -659,17 +630,10 @@ def run_window(*, simulator=None):
                     raise RuntimeError('连接的仪器已变化，请刷新状态并重新核对。')
                 state, problems = stop_scanning(instrument, identity, close_outputs=close_outputs)
                 counts = buffer_counts(instrument, scan.totals) if scan and not state.running else {}
-                if scan and scan.capture and not state.running:
-                    scan.capture.read(instrument, drain=True)
                 return state, counts, problems
 
         def done(result):
-            nonlocal tracked_scan
             state, counts, problems = result
-            if scan and scan.capture:
-                waveform.update(scan.capture)
-                if not state.running:
-                    tracked_scan = None
             messages = []
             if was_scanning:
                 summary = '扫描终止未确认' if state.running else '扫描已终止'
@@ -726,18 +690,14 @@ def run_window(*, simulator=None):
 
         run(read_confirmation, confirm, '正在读取仪器的输出设定值和限值…')
 
-    def start_scan(*, live=False):
-        nonlocal live_starting
+    def start_scan():
         selected = TARGETS[view.target.get()]
         expected_identity = device.identity
         close_outputs = view.auto_close_outputs.get()
         try:
-            destination = resolve_folder(view.destination.get(), base) if live or view.auto_export.get() else None
-            folder = destination if view.auto_export.get() else None
+            folder = resolve_folder(view.destination.get(), base) if view.auto_export.get() else None
         except (OSError, ValueError) as error:
             view.set_feedback(str(error), error=True)
-            if live:
-                waveform.start_failed(str(error))
             return
 
         def work():
@@ -745,25 +705,16 @@ def run_window(*, simulator=None):
                 if identity != expected_identity:
                     raise RuntimeError('连接的仪器已变化，请刷新状态并重新核对。')
                 totals = acquisition_totals(instrument, selected)
-                capture = LiveCapture(totals, destination) if live else None
-                if capture:
-                    initiate_scan(instrument, selected, capture=capture)
-                else:
-                    initiate_scan(instrument, selected)
-                return ScanRun(identity, totals, folder, close_outputs, capture)
+                initiate_scan(instrument, selected)
+                return ScanRun(identity, totals, folder, close_outputs)
 
         def done(scan):
-            nonlocal tracked_scan, live_starting
+            nonlocal tracked_scan
             tracked_scan = scan
-            live_starting = False
-            waveform_totals[(scan.identity, selected)] = scan.totals
-            if scan.capture:
-                waveform.update(scan.capture)
             view.set_progress('  ·  '.join(f'CH{ch} 已采 0/{total or "—"} 点' for ch, total in scan.totals.items()))
             show_result(replace(device, running=True), '已触发，正在读取扫描进度…')
 
-        live_starting = live
-        run(work, done, '正在启动实时记录…' if live else '正在启动扫描…')
+        run(work, done, '正在启动扫描…')
 
     def export_scan():
         selected = TARGETS[view.target.get()]
@@ -848,14 +799,34 @@ def run_window(*, simulator=None):
         if folder:
             view.destination.set(folder)
 
-    def open_waveform():
-        nonlocal waveform
-        if waveform is None:
-            waveform = WaveformWindow(root, lambda: start_scan(live=True), request_stop)
-        waveform.show()
-        if device is not None:
-            waveform_totals.pop((device.identity, TARGETS[view.target.get()]), None)
-        show_states()
+    def open_scope(scan=False):
+        nonlocal latest_export
+        if busy or tracked_scan is not None or (device and device.running):
+            view.set_feedback('请先结束当前操作。要同步查看波形，请在「实时波形」中启动扫描。')
+            return
+        try:
+            from b2962b_scope.panel import open_linked
+        except ImportError as exc:
+            messagebox.showerror('实时波形插件不可用', str(exc), parent=root)
+            return
+        try:
+            folder = resolve_folder(view.destination.get(), base)
+        except (ValueError, OSError):
+            folder = base
+        try:
+            if sys.platform == 'win32':
+                root.attributes('-disabled', True)
+            path = open_linked(root, open_instrument, folder, view.target.get(), simulator is not None,
+                               scan=scan, auto_close=view.auto_close_outputs.get(),
+                               auto_export=view.auto_export.get())
+            if path:
+                latest_export = path
+        finally:
+            if sys.platform == 'win32':
+                root.attributes('-disabled', False)
+            root.lift()
+            root.focus_set()
+            refresh_status()
 
     def open_gfet(source):
         source = Path(source).resolve()
@@ -882,9 +853,7 @@ def run_window(*, simulator=None):
             open_gfet(path)
 
     def close_window():
-        if tracked_scan and tracked_scan.capture:
-            view.set_feedback('请先终止实时记录，再退出控制台。')
-        elif not busy:
+        if not busy:
             root.destroy()
 
     def send_simulated_trigger():
@@ -902,10 +871,9 @@ def run_window(*, simulator=None):
         'close_both': lambda: request_stop(close_outputs=True), 'stop': request_stop,
         'target_changed': lambda event: show_states(), 'start': start_scan, 'export': export_scan,
         'folder': choose_folder, 'open_csv': choose_csv, 'view_latest': view_latest,
-        'waveform': open_waveform, 'exit': close_window,
+        'waveform': open_scope, 'scan_trace': lambda: open_scope(scan=True), 'exit': close_window,
         **({'simulate_trigger': send_simulated_trigger} if simulator else {}),
     })
-    view.destination.trace_add('write', lambda *_: show_states() if waveform is not None else None)
 
     root.protocol('WM_DELETE_WINDOW', close_window)
     show_states()

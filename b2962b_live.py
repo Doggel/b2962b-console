@@ -1,22 +1,27 @@
-"""Read per-channel B2962B trace data and append current samples to disk."""
+"""Read per-channel B2962B trace data and optionally append measured samples to disk."""
 
-from collections import deque
 import csv
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from b2962b_configure import require_no_error
+from b2962b_configure import measurement_enabled, require_no_error
 from visa_read_iv import INVALID_READING
 
 
 class LiveCapture:
-    def __init__(self, totals, folder):
+    def __init__(self, totals, folder, metrics=('Current',), on_batch=None):
+        self.metrics = metrics
+        self.on_batch = on_batch
+        self.fields = [code for code, key in (('VOLT', 'Voltage'), ('CURR', 'Current'))
+                       if key in metrics or 'Power' in metrics]
+        if not self.fields or set(metrics) - {'Voltage', 'Current', 'Power'}:
+            raise ValueError('请选择测量量。')
         self.totals = totals
         stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        self.path = Path(folder) / f'Live_I_t_{stamp}.csv'
+        prefix = 'Live_I_t' if metrics == ('Current',) else 'Live_Scan'
+        self.path = Path(folder) / f'{prefix}_{stamp}.csv' if folder else None
         self.offsets = dict.fromkeys(totals, 0)
-        self.recent = {ch: deque(maxlen=5000) for ch in totals}
         self.restore_commands = []
         self.error = None
         self.write_error = None
@@ -33,8 +38,10 @@ class LiveCapture:
         elements = instrument.query(':FORM:ELEM:SENS?').strip()
         restore = []
         for ch, total in self.totals.items():
-            if instrument.query(f':SENS{ch}:FUNC:STAT? "CURR"').strip().upper() not in ('1', 'ON'):
-                raise RuntimeError(f'请在扫描参数中勾选 CH{ch} 的「测量电流」并重新下发。')
+            for field in self.fields:
+                if not measurement_enabled(instrument, ch, field):
+                    label = '电流' if field == 'CURR' else '电压'
+                    raise ValueError(f'CH{ch} 未启用测量{label}，请核对采集项或重新下发参数。')
             capacity = int(instrument.query(f':TRAC{ch}:POIN?'))
             if total is None or total > capacity:
                 raise RuntimeError(f'CH{ch} 实时采集需要有限点数，当前 Trace 容量为 {capacity} 点。')
@@ -42,11 +49,14 @@ class LiveCapture:
             control = instrument.query(f':TRAC{ch}:FEED:CONT?').strip()
             timestamp = instrument.query(f':TRAC{ch}:TST:FORM?').strip()
             restore.append((ch, feed, control, timestamp))
-        with self.path.open('x', encoding='utf-8-sig', newline='') as file:
-            csv.writer(file).writerows([('Channel', 'Point', 'Time', 'Current'), ('', '', 's', 'mA')])
+        if self.path:
+            units = {'Current': 'mA', 'Voltage': 'V', 'Power': 'mW'}
+            with self.path.open('x', encoding='utf-8-sig', newline='') as file:
+                csv.writer(file).writerows([('Channel', 'Point', 'Time', *self.metrics),
+                                             ('', '', 's', *(units[k] for k in self.metrics))])
         try:
             self.restore_commands.append(f':FORM:ELEM:SENS {elements}')
-            self.send(instrument, ':FORM:ELEM:SENS CURR,TIME')
+            self.send(instrument, ':FORM:ELEM:SENS ' + ','.join(self.fields + ['TIME']))
             for ch, feed, control, timestamp in restore:
                 self.restore_commands.extend((
                     f':TRAC{ch}:FEED:CONT NEV', f':TRAC{ch}:FEED {feed}',
@@ -86,27 +96,39 @@ class LiveCapture:
             offset = self.offsets[ch]
             size = min(available - offset, 4096)
             values = instrument.query(f':TRAC{ch}:DATA? {offset},{size}').strip().split(',')
-            if len(values) != size * 2:
+            stride = len(self.fields) + 1
+            if len(values) != size * stride:
                 require_no_error(instrument, f'读取 CH{ch} Trace')
                 raise RuntimeError(f'CH{ch} 返回的 Trace 数据长度不符。')
             rows, samples = [], []
             for row in range(size):
-                raw_current, raw_time = values[2 * row:2 * row + 2]
+                start = stride * row
                 index = offset + row + 1
-                current, timestamp = Decimal(raw_current), Decimal(raw_time)
+                timestamp = Decimal(values[start + stride - 1])
                 if not timestamp.is_finite() or not 0 <= timestamp < INVALID_READING:
                     raise RuntimeError(f'CH{ch} 第 {index} 点的仪器时间戳无效。')
-                current_ma = current.scaleb(3) if current.is_finite() and abs(current) < INVALID_READING else None
-                rows.append((f'CH{ch}', index, timestamp, current_ma))
-                samples.append((float(timestamp), float(current_ma) if current_ma is not None else None))
+                measured = {}
+                for i, code in enumerate(self.fields):
+                    value = Decimal(values[start + i])
+                    if value.is_finite() and abs(value) < INVALID_READING:
+                        measured[code] = value
+                volts, amps = measured.get('VOLT'), measured.get('CURR')
+                ma = amps.scaleb(3) if amps is not None else None
+                data = {'Voltage': volts, 'Current': ma,
+                        'Power': volts * ma if volts is not None and ma is not None else None}
+                rows.append((f'CH{ch}', index, timestamp, *(data[k] for k in self.metrics)))
+                samples.append((float(timestamp), {(ch, k): float(data[k]) if data[k] is not None else None
+                                                    for k in self.metrics}))
             try:
-                with self.path.open('a', encoding='utf-8', newline='') as file:
-                    csv.writer(file).writerows(rows)
+                if self.path:
+                    with self.path.open('a', encoding='utf-8', newline='') as file:
+                        csv.writer(file).writerows(rows)
             except OSError as error:
                 self.write_error = f'实时 CSV 写入失败：{error}'
                 raise
             self.offsets[ch] += size
-            self.recent[ch].extend(samples)
+            if self.on_batch:
+                self.on_batch(ch, self.offsets.copy(), samples)
             if not drain:
                 break
 

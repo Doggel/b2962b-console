@@ -8,7 +8,7 @@ from b2962b_scan_form import scan_checkbox_style
 from b2962b_window import ScrollableFrame, Tooltip, align_buttons
 
 
-APP_VERSION = 'v2.1.0'
+APP_VERSION = 'v2.2.0'
 BG = '#F3F5F9'
 SURFACE = '#FFFFFF'
 INK = '#192333'
@@ -172,7 +172,7 @@ class ConsoleView:
         self.pick.bind('<<ComboboxSelected>>', actions['target_changed'])
         scroll.bind_combobox(self.pick)
         self.waveform = self._button(scan_actions, '实时波形', actions['waveform'])
-        Tooltip(self.waveform, '打开实时记录窗口，查看并保存 CH1 或 CH2 的电流随时间变化。')
+        Tooltip(self.waveform, '打开实时波形，选择固定偏置连续采集或仪器同步扫描。')
         self.stop = self._button(scan_actions, '终止扫描', actions['stop'], role='Stop')
         Tooltip(self.stop, '结束本轮采集，输出可继续保持开启。')
         self.start = self._button(scan_actions, '启动扫描', actions['start'], role='Blue')
@@ -375,6 +375,7 @@ class ConsoleView:
         add(scan, self.start, '启动扫描')
         add(scan, self.stop, '终止扫描')
         add(scan, self.waveform, '实时波形')
+        scan.add_command(label='实时波形 · 扫描同步', command=actions['scan_trace'])
 
     def _show_status(self, root):
         output = ' · '.join(f'CH{channel} {label.cget("text")}' for channel, label in self.output_labels.items())
@@ -424,6 +425,11 @@ class ConsoleView:
             style.map(field, fieldbackground=[('disabled', BG), ('readonly', SURFACE)],
                       bordercolor=[('focus', PRIMARY), ('active', PRIMARY)],
                       background=[('active', '#E6F0FF'), ('readonly', SURFACE)])
+        # Clam uses white text for focused readonly boxes. Our field stays
+        # white when the popup is dismissed, even without a selected range.
+        style.map('TCombobox', foreground=[('disabled', MUTED), ('!disabled', INK)],
+                  selectforeground=[('focus', INK), ('!focus', INK)],
+                  selectbackground=[('focus', '#D6E7FF'), ('!focus', SURFACE)])
         style.configure('TLabelframe', bordercolor=BORDER, relief='solid', borderwidth=1)
         style.configure('TLabelframe.Label', font=(FONT, 10, 'bold'))
         style.configure('TNotebook', borderwidth=0, tabmargins=0, bordercolor=BORDER, lightcolor=BG, darkcolor=BG)

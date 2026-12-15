@@ -14,3 +14,9 @@ __pycache__/
 *.csv
 /.b2962b_scan_form.json
 /.iv_export_folder
+
+# Offline simulator and its local integration tests
+/b2962b_simulator.py
+/b2962b_demo.pyw
+/tests/test_scope.py
+/tests/test_synchronous_scope.py

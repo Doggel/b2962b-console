@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import font, ttk
 
 from b2962b_gfet_plot import display_ranges, display_voltage, plot_gfet
+from b2962b_image import ImageMenu
 from b2962b_window import center_dialog
 
 
@@ -108,6 +109,8 @@ class GFETResultWindow:
             canvas.itemconfigure(preview, image=canvas.photo)
 
         canvas.bind('<Configure>', resize)
+        canvas.image_menu = ImageMenu(canvas, lambda e: [('图片', original)],
+                                      lambda: path.parent, path.stem)
 
     @staticmethod
     def numerical_results(tabs, results):

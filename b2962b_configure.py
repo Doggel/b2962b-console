@@ -270,6 +270,16 @@ def require_no_error(instrument, context, *, ignore_stale_transient_conflict=Fal
     raise RuntimeError(f'{context} → {reply}')
 
 
+def measurement_enabled(instrument, channel, code):
+    """FUNC:STAT? is NR1. The B2962B can include an explicit plus sign."""
+    reply = instrument.query(f':SENS{channel}:FUNC:STAT? "{code}"').strip().upper()
+    if reply in ('1', '+1', 'ON'):
+        return True
+    if reply in ('0', '+0', 'OFF'):
+        return False
+    raise RuntimeError(f'CH{channel} 的 {code} 测量开关返回值无法识别：{reply!r}')
+
+
 def require_idle(instrument):
     for ch in (1, 2):
         if instrument.query(f':OUTP{ch}?').strip() not in ('0', 'OFF'):

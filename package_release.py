@@ -62,6 +62,7 @@ def package(name):
                 archive.write(ROOT / 'b2962b_scan.example.toml', 'b2962b_scan.toml')
             archive.write(ROOT / 'CHANGELOG.md', 'CHANGELOG.md')
             archive.write(ROOT / 'README.md', 'README.md')
+            archive.write(ROOT / 'SCOPE.md', 'SCOPE.md')
             add_licenses(archive)
         pending.replace(asset)
     finally:
